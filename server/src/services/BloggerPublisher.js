@@ -75,6 +75,13 @@ export function buildBloggerContent(article, articleUrl = "") {
   const image = imageUrl
     ? `<figure><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.imageAlt || article.title)}" loading="lazy" decoding="async" style="max-width:100%;height:auto" /></figure>`
     : "";
+  const imageAttributionUrl = /^https:\/\//i.test(article.imageAttributionUrl || "") ? article.imageAttributionUrl : "";
+  const imageLicenseUrl = /^https:\/\//i.test(article.imageLicenseUrl || "") ? article.imageLicenseUrl : "";
+  const imageCreditText = escapeHtml(article.imageCredit || "Image credit");
+  const imageLicenseText = escapeHtml(article.imageLicense || "");
+  const imageCredits = image
+    ? `<p><small>Image: ${imageAttributionUrl ? `<a href="${escapeHtml(imageAttributionUrl)}" rel="nofollow noopener">${imageCreditText}</a>` : imageCreditText}${imageLicenseText ? ` (${imageLicenseUrl ? `<a href="${escapeHtml(imageLicenseUrl)}" rel="nofollow noopener">${imageLicenseText}</a>` : imageLicenseText})` : ""}</small></p>`
+    : "";
   const video = renderArticleVideo(article.videoUrl, article.title || "Article video");
   const sourceUrl = /^https:\/\//i.test(article.sourceUrl || "") ? article.sourceUrl : "";
   const source = sourceUrl
@@ -87,7 +94,7 @@ export function buildBloggerContent(article, articleUrl = "") {
     ? "<p><small>This AI-assisted report was automatically published from attributed source material and has not been independently verified.</small></p>"
     : "";
   return [
-    `<p><em>${escapeHtml(article.summary || "")}</em></p>`, image, paragraphs, video,
+    `<p><em>${escapeHtml(article.summary || "")}</em></p>`, image, imageCredits, paragraphs, video,
     source, disclosure, KraantiInfo
   ].filter(Boolean).join("\n");
 }
@@ -156,13 +163,19 @@ export async function publishArticleToBlogger(article, { force = false } = {}) {
   }
 
   const label = article.bloggerSync?.label || getSyncLabel(article._id);
-  // Keep Blogger labels to the stable identifiers that the API accepts reliably.
-  // Imported SEO tags can make posts.insert fail with Google's generic INVALID_ARGUMENT.
-  const labels = [...new Set([
+  // Normalize model-generated search phrases before sending them as Blogger labels.
+  // Short plain-text labels avoid generic INVALID_ARGUMENT failures from imported tags.
+  const labels = [...new Map([
     "KraantiInfo",
     article.category,
+    ...(Array.isArray(article.tags) ? article.tags : []),
     label
-  ].map(value => String(value || "").trim()).filter(Boolean))];
+  ].map(value => {
+    const normalized = typeof value === "string"
+      ? value.replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60)
+      : "";
+    return [normalized.toLocaleLowerCase(), normalized];
+  }).filter(([key]) => key)).values()].slice(0, 10);
   article.bloggerSync = {
     status: "pending",
     postId: article.bloggerSync?.postId || "",

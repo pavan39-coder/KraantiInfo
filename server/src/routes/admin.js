@@ -6,6 +6,7 @@ import Article from "../models/Article.js";
 import NewsSource from "../models/NewsSource.js";
 import SourceArticle from "../models/SourceArticle.js";
 import { generateEditorialDraft } from "../services/EditorialDraftAgent.js";
+import { findEditorialImage } from "../services/EditorialImageFinder.js";
 import { processCollectedCandidates } from "../services/EditorialAutomation.js";
 import { demoArticles, demoSources } from "../data/demoArticles.js";
 import { MockNewsProvider } from "../providers/MockNewsProvider.js";
@@ -69,7 +70,7 @@ router.get("/overview", async (_req, res, next) => {
         demo: true,
         counts: { published: demoArticles.length, review: 3, drafts: 2 },
         engine: { enabled: false, lastRun: getLastCollection()?.completedAt || lastRun },
-        automation: { enabled: false, autoPublishEnabled: false, maxPerRun: 1 },
+        automation: { enabled: false, autoPublishEnabled: false, maxPerRun: 1, maxPerDay: 2 },
         blogger: { enabled: isBloggerPublishingEnabled(), configured: isBloggerConfigured() }
       });
     }
@@ -88,7 +89,8 @@ router.get("/overview", async (_req, res, next) => {
       automation: {
         enabled: process.env.AI_AUTO_PROCESSING_ENABLED === "true",
         autoPublishEnabled: isAutomaticPublishingEnabled(),
-        maxPerRun: 1
+        maxPerRun: 1,
+        maxPerDay: 2
       },
       blogger: { enabled: isBloggerPublishingEnabled(), configured: isBloggerConfigured() }
     });
@@ -291,6 +293,8 @@ router.post("/collected-articles/:id/generate-draft", async (req, res, next) => 
       return res.status(422).json({ error: "Source mein AI article ke liye paryapt details nahi hain. Behtar description ya source details wala candidate chunen." });
     }
     const generated = await generateEditorialDraft(candidate, { language });
+    const image = await findEditorialImage(candidate, generated.seoKeywords);
+    if (!image?.url) return res.status(422).json({ error: "Is story ke liye source-permitted ya open-license image nahi mila, isliye image ke bina draft nahi banaya." });
     const article = await Article.create({
       sourceArticle: candidate._id,
       title: generated.title,
@@ -302,8 +306,12 @@ router.post("/collected-articles/:id/generate-draft", async (req, res, next) => 
       aiAssisted: true,
       sourceName: candidate.sourceName || candidate.provider,
       sourceUrl: candidate.url,
-      image: candidate.imageUrl,
-      imageAlt: candidate.title,
+      image: image.url,
+      imageAlt: generated.title || candidate.title,
+      imageCredit: image.credit,
+      imageAttributionUrl: image.attributionUrl,
+      imageLicense: image.license,
+      imageLicenseUrl: image.licenseUrl,
       videoUrl: candidate.videoUrl,
       language,
       tags: [...new Set([generated.category, ...generated.seoKeywords])],
@@ -383,6 +391,14 @@ router.post("/collected-articles/:id/draft", async (req, res, next) => {
       return res.status(400).json({ error: `Article body has ${bodyWordCount} words. Write at least ${MINIMUM_ARTICLE_WORDS} words before saving.` });
     }
 
+    const image = await findEditorialImage({
+      ...candidate.toObject(),
+      title: title.trim(),
+      description: summary.trim(),
+      category: cleanCategory
+    });
+    if (!image?.url) return res.status(422).json({ error: "Is story ke liye source-permitted ya open-license image nahi mila, isliye image ke bina draft nahi banaya." });
+
     const article = await Article.create({
       sourceArticle: candidate._id,
       title: title.trim(),
@@ -392,8 +408,12 @@ router.post("/collected-articles/:id/draft", async (req, res, next) => {
       author: typeof author === "string" && author.trim() ? author.trim().slice(0, 100) : "KraantiInfo Desk",
       sourceName: candidate.sourceName || candidate.provider,
       sourceUrl: candidate.url,
-      image: candidate.imageUrl,
-      imageAlt: candidate.title,
+      image: image.url,
+      imageAlt: title.trim(),
+      imageCredit: image.credit,
+      imageAttributionUrl: image.attributionUrl,
+      imageLicense: image.license,
+      imageLicenseUrl: image.licenseUrl,
       videoUrl: candidate.videoUrl,
       language,
       tags: [cleanCategory],
@@ -417,6 +437,9 @@ router.patch("/editorial/articles/:id/status", async (req, res, next) => {
 
     const article = await Article.findById(req.params.id);
     if (!article) return res.status(404).json({ error: "Editorial article not found." });
+    if (status === "published" && !/^https:\/\//i.test(article.image || "")) {
+      return res.status(422).json({ error: "Article image ke bina publish nahi ho sakta. Pehle permitted image add karein." });
+    }
     const allowedTransitions = {
       draft: ["review", "rejected"],
       review: ["published", "rejected"]

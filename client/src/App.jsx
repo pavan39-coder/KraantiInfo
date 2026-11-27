@@ -333,7 +333,7 @@ function App() {
             <h1>{selected.title}</h1>
             <p className="article-deck">{selected.summary}</p>
             <div className="article-byline"><span className="author-avatar">K</span><span>By <strong>{brandedAuthor(selected.author)}</strong><small>{formatDate(selected.publishedAt)} · {selected.readTime || "4 min read"}{selected.autoPublished ? " · AI-assisted, automatically published; not independently verified" : selected.aiAssisted ? " · AI-assisted, editor-reviewed" : ""}</small></span><button className="article-share" onClick={() => { navigator.clipboard?.writeText(window.location.href); setSaveMessage("Article link copied."); }}><Bookmark size={16} /> Save story</button></div>
-            {selected.image && <figure className="article-figure"><StoryImage story={selected} /><figcaption>{selected.imageAlt || selected.title} <span>{apiStatus === "demo" ? "PHOTO: KRAANTIINFO / DEMO" : "PHOTO: SOURCE"}</span></figcaption></figure>}
+            {selected.image && <figure className="article-figure"><StoryImage story={selected} /><figcaption>{selected.imageAlt || selected.title} <span>{selected.imageCredit && selected.imageAttributionUrl ? <>PHOTO: <a href={selected.imageAttributionUrl} target="_blank" rel="noreferrer">{selected.imageCredit}</a>{selected.imageLicense && <> · {selected.imageLicenseUrl ? <a href={selected.imageLicenseUrl} target="_blank" rel="noreferrer">{selected.imageLicense}</a> : selected.imageLicense}</>}</> : apiStatus === "demo" ? "PHOTO: KRAANTIINFO / DEMO" : "PHOTO: SOURCE"}</span></figcaption></figure>}
             <NewsVideo story={selected} />
             <div className="article-layout">
               <div className="article-body">

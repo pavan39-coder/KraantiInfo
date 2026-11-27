@@ -22,7 +22,7 @@ function EditorialArticleCard({ article, busy, onStatus, onSave }) {
   const [form, setForm] = useState({ title: article.title, summary: article.summary, body: article.body, category: article.category, author: brandedAuthor(article.author) });
   const source = article.sourceArticle;
   const categoryIsSensitive = article.requiresSensitiveReview === true || /politic|election|crime|health|business|finance|death|market|stock|bank|assault|arrest|murder|injur|fatal|disease|drug|court/i.test(`${article.category} ${source?.title || ""} ${source?.description || ""} ${source?.category || ""}`);
-  const canPublish = article.status === "review" && factCheckConfirmed && attributionConfirmed && (!categoryIsSensitive || sensitiveReviewConfirmed);
+  const canPublish = article.status === "review" && Boolean(article.image) && factCheckConfirmed && attributionConfirmed && (!categoryIsSensitive || sensitiveReviewConfirmed);
 
   return (
     <article className="editorial-article">
@@ -37,6 +37,7 @@ function EditorialArticleCard({ article, busy, onStatus, onSave }) {
       </form> : <>
       <h3>{article.title}</h3>
       <p className="editorial-summary">{article.summary}</p>
+      {article.image ? <figure className="candidate-media-preview-wrap"><img className="candidate-media-preview" src={article.image} alt={article.imageAlt || article.title} loading="lazy" /><figcaption>{article.imageCredit && article.imageAttributionUrl ? <a href={article.imageAttributionUrl} target="_blank" rel="noreferrer">Image: {article.imageCredit}</a> : "Article image"}{article.imageLicense && <> · {article.imageLicenseUrl ? <a href={article.imageLicenseUrl} target="_blank" rel="noreferrer">{article.imageLicense}</a> : article.imageLicense}</>}</figcaption></figure> : <p className="verification-notes">Image unavailable: this article cannot be published until a permitted image is found.</p>}
       {article.verificationNotes && <div className="verification-notes"><ShieldCheck size={15} /><div><strong>AI verification notes — editor must check</strong><p>{article.verificationNotes}</p></div></div>}
       <details className="editorial-preview"><summary>Read article draft</summary><div>{article.body.split(/\n{2,}/).filter(Boolean).map((paragraph, index) => {
         const heading = paragraph.match(/^(#{1,3})\s+(.+)$/);
