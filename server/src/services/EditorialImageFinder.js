@@ -3,7 +3,7 @@ const COMMONS_FILE_PAGE = "https://commons.wikimedia.org/wiki/";
 const COMMONS_REUSE_GUIDE = "https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia";
 
 const stopWords = new Set([
-  "about", "after", "amid", "from", "into", "latest", "more", "news", "report", "says", "the", "this", "what", "when", "with", "world", "india"
+  "about", "after", "amid", "among", "around", "before", "between", "from", "into", "latest", "more", "news", "report", "says", "said", "the", "this", "what", "when", "where", "which", "while", "with", "world", "will", "their", "they", "have", "has", "been", "over", "under", "india"
 ]);
 
 function cleanText(value, maxLength = 500) {
@@ -29,7 +29,22 @@ function allowedLicense(shortName) {
 
 function imageTokens(value) {
   return (String(value || "").toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [])
-    .filter(token => !stopWords.has(token));
+    .filter(token => !stopWords.has(token) && !/^\d+$/.test(token));
+}
+
+function imageSearchQueries(candidate, keywords) {
+  const titleTokens = [...new Set(imageTokens(candidate?.title))];
+  const descriptionTokens = [...new Set(imageTokens(candidate?.description))]
+    .filter(token => !titleTokens.includes(token));
+  const keywordTokens = [...new Set(imageTokens((keywords || []).join(" ")))];
+  const queries = [
+    titleTokens.slice(0, 3).join(" "),
+    titleTokens.slice(0, 2).join(" "),
+    ...titleTokens.slice(0, 3),
+    descriptionTokens.slice(0, 2).join(" "),
+    keywordTokens.slice(0, 2).join(" ")
+  ];
+  return [...new Set(queries.map(query => query.trim()).filter(query => query.length >= 4))].slice(0, 5);
 }
 
 function sourceProvidedImage(candidate) {
@@ -48,64 +63,69 @@ export async function findEditorialImage(candidate, keywords = [], { fetchImpl =
   const sourceImage = sourceProvidedImage(candidate);
   if (sourceImage) return sourceImage;
 
-  const searchTerms = [candidate?.title, ...(Array.isArray(keywords) ? keywords : []), candidate?.category]
-    .map(value => cleanText(value, 100))
-    .filter(Boolean)
-    .slice(0, 5);
-  const searchQuery = searchTerms.join(" ").slice(0, 240);
-  if (!searchQuery) return null;
-
-  const params = new URLSearchParams({
-    action: "query",
-    generator: "search",
-    gsrsearch: searchQuery,
-    gsrnamespace: "6",
-    gsrlimit: "10",
-    prop: "imageinfo",
-    iiprop: "url|mime|extmetadata",
-    iiurlwidth: "1200",
-    format: "json",
-    formatversion: "2"
-  });
+  const storyTokens = [...new Set(imageTokens([
+    candidate?.title,
+    candidate?.description,
+    ...(Array.isArray(keywords) ? keywords : [])
+  ].filter(Boolean).join(" ")))];
+  const searchQueries = imageSearchQueries(candidate, Array.isArray(keywords) ? keywords : []);
+  if (!searchQueries.length || !storyTokens.length) return null;
 
   try {
-    const response = await fetchImpl(`${COMMONS_API}?${params}`, {
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "KraantiInfo/1.0 (https://www.kraantiinfo.in/)"
-      },
-      signal: AbortSignal.timeout(10_000)
-    });
-    if (!response.ok) return null;
-    const payload = await response.json();
-    const pages = Array.isArray(payload.query?.pages) ? payload.query.pages : [];
-    const relevantTokens = imageTokens(searchTerms.join(" "));
+    for (const searchQuery of searchQueries) {
+      const params = new URLSearchParams({
+        action: "query",
+        generator: "search",
+        gsrsearch: searchQuery,
+        gsrnamespace: "6",
+        gsrlimit: "10",
+        prop: "imageinfo",
+        iiprop: "url|mime|extmetadata",
+        iiextmetadatafilter: "Artist|LicenseShortName|LicenseUrl|ImageDescription",
+        iiurlwidth: "1200",
+        format: "json",
+        formatversion: "2"
+      });
+      const response = await fetchImpl(`${COMMONS_API}?${params}`, {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "KraantiInfo/1.0 (https://www.kraantiinfo.in/)"
+        },
+        signal: AbortSignal.timeout(8_000)
+      });
+      if (!response.ok) continue;
+      const payload = await response.json();
+      const pages = Array.isArray(payload.query?.pages) ? payload.query.pages : [];
+      const relevantPages = pages.map(page => {
+        const info = page.imageinfo?.[0];
+        const description = stripHtml(info?.extmetadata?.ImageDescription?.value || "");
+        const searchableText = `${page.title || ""} ${description}`.toLowerCase();
+        const relevance = storyTokens.reduce((score, token) => score + Number(searchableText.includes(token)), 0);
+        return { page, info, relevance };
+      }).sort((left, right) => right.relevance - left.relevance);
 
-    for (const page of pages) {
-      const info = page.imageinfo?.[0];
-      const metadata = info?.extmetadata || {};
-      const license = stripHtml(metadata.LicenseShortName?.value || "");
-      const imageUrl = info?.thumburl || info?.url || "";
-      if (!/^https:\/\//i.test(imageUrl) || !/^image\/(?:jpeg|png|webp)$/i.test(info?.mime || "")) continue;
-      if (!allowedLicense(license)) continue;
+      for (const { page, info, relevance } of relevantPages) {
+        const metadata = info?.extmetadata || {};
+        const license = stripHtml(metadata.LicenseShortName?.value || "");
+        const imageUrl = info?.thumburl || info?.url || "";
+        if (relevance < 1) continue;
+        if (!/^https:\/\//i.test(imageUrl) || !/^image\/(?:jpeg|png|webp)$/i.test(info?.mime || "")) continue;
+        if (!allowedLicense(license)) continue;
 
-      const description = stripHtml(metadata.ImageDescription?.value || "");
-      const searchableText = `${page.title || ""} ${description}`.toLowerCase();
-      if (relevantTokens.length && !relevantTokens.some(token => searchableText.includes(token))) continue;
-
-      const filePage = `${COMMONS_FILE_PAGE}${encodeURIComponent(String(page.title || "").replaceAll(" ", "_"))}`;
-      const credit = stripHtml(metadata.Artist?.value || info.user || "Wikimedia Commons contributor").slice(0, 240);
-      const licenseUrl = /^https:\/\//i.test(metadata.LicenseUrl?.value || "")
-        ? metadata.LicenseUrl.value
-        : COMMONS_REUSE_GUIDE;
-      return {
-        url: imageUrl,
-        credit: credit || "Wikimedia Commons contributor",
-        attributionUrl: filePage,
-        license,
-        licenseUrl,
-        provider: "Wikimedia Commons"
-      };
+        const filePage = `${COMMONS_FILE_PAGE}${encodeURIComponent(String(page.title || "").replaceAll(" ", "_"))}`;
+        const credit = stripHtml(metadata.Artist?.value || info.user || "Wikimedia Commons contributor").slice(0, 240);
+        const licenseUrl = /^https:\/\//i.test(metadata.LicenseUrl?.value || "")
+          ? metadata.LicenseUrl.value
+          : COMMONS_REUSE_GUIDE;
+        return {
+          url: imageUrl,
+          credit: credit || "Wikimedia Commons contributor",
+          attributionUrl: filePage,
+          license,
+          licenseUrl,
+          provider: "Wikimedia Commons"
+        };
+      }
     }
   } catch (error) {
     console.warn(`Editorial image lookup failed: ${error.message}`);
