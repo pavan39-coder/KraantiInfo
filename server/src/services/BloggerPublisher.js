@@ -73,7 +73,7 @@ export function buildBloggerContent(article, articleUrl = "") {
     .join("\n");
   const imageUrl = /^https:\/\//i.test(article.image || "") ? article.image : "";
   const image = imageUrl
-    ? `<figure><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.imageAlt || article.title)}" loading="lazy" decoding="async" style="max-width:100%;height:auto" /></figure>`
+    ? `<p><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.imageAlt || article.title)}" /></p>`
     : "";
   const imageAttributionUrl = /^https:\/\//i.test(article.imageAttributionUrl || "") ? article.imageAttributionUrl : "";
   const imageLicenseUrl = /^https:\/\//i.test(article.imageLicenseUrl || "") ? article.imageLicenseUrl : "";
@@ -85,10 +85,10 @@ export function buildBloggerContent(article, articleUrl = "") {
   const video = renderArticleVideo(article.videoUrl, article.title || "Article video");
   const sourceUrl = /^https:\/\//i.test(article.sourceUrl || "") ? article.sourceUrl : "";
   const source = sourceUrl
-    ? `<p><strong>Source:</strong> <a href="${escapeHtml(sourceUrl)}" rel="nofollow noopener">${escapeHtml(article.sourceName || "Original source")}</a></p>`
+    ? `<p><strong>Reporting source:</strong> <a href="${escapeHtml(sourceUrl)}" rel="nofollow noopener">${escapeHtml(article.sourceName || "Original source")}</a></p>`
     : "";
   const KraantiInfo = articleUrl
-    ? `<p><small>Originally published on <a href="${escapeHtml(articleUrl)}">KraantiInfo</a>.</small></p>`
+    ? `<p><small>Read the full report on <a href="${escapeHtml(articleUrl)}">KraantiInfo</a>.</small></p>`
     : "";
   const disclosure = article.autoPublished
     ? "<p><small>This AI-assisted report was automatically published from attributed source material and has not been independently verified.</small></p>"
