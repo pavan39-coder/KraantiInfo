@@ -163,19 +163,13 @@ export async function publishArticleToBlogger(article, { force = false } = {}) {
   }
 
   const label = article.bloggerSync?.label || getSyncLabel(article._id);
-  // Normalize model-generated search phrases before sending them as Blogger labels.
-  // Short plain-text labels avoid generic INVALID_ARGUMENT failures from imported tags.
-  const labels = [...new Map([
+  // Keep Blogger labels to stable values accepted by its API. Model-generated
+  // SEO phrases have caused generic INVALID_ARGUMENT failures on posts.insert.
+  const labels = [...new Set([
     "KraantiInfo",
     article.category,
-    ...(Array.isArray(article.tags) ? article.tags : []),
     label
-  ].map(value => {
-    const normalized = typeof value === "string"
-      ? value.replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60)
-      : "";
-    return [normalized.toLocaleLowerCase(), normalized];
-  }).filter(([key]) => key)).values()].slice(0, 10);
+  ].map(value => String(value || "").trim()).filter(Boolean))];
   article.bloggerSync = {
     status: "pending",
     postId: article.bloggerSync?.postId || "",
