@@ -78,9 +78,9 @@ export async function findEditorialImage(candidate, keywords = [], { fetchImpl =
         generator: "search",
         gsrsearch: searchQuery,
         gsrnamespace: "6",
-        gsrlimit: "10",
+        gsrlimit: "20",
         prop: "imageinfo",
-        iiprop: "url|mime|extmetadata",
+        iiprop: "url|mime|size|extmetadata",
         iiextmetadatafilter: "Artist|LicenseShortName|LicenseUrl|ImageDescription",
         iiurlwidth: "1200",
         format: "json",
@@ -101,15 +101,23 @@ export async function findEditorialImage(candidate, keywords = [], { fetchImpl =
         const description = stripHtml(info?.extmetadata?.ImageDescription?.value || "");
         const searchableText = `${page.title || ""} ${description}`.toLowerCase();
         const relevance = storyTokens.reduce((score, token) => score + Number(searchableText.includes(token)), 0);
-        return { page, info, relevance };
+        const width = Number(info?.width || 0);
+        const height = Number(info?.height || 0);
+        const aspectRatio = width && height ? width / height : 0;
+        const isLogo = /\b(?:logo|icon|wordmark|symbol|badge|emblem)\b/i.test(searchableText);
+        const isChart = /\b(?:chart|graph|infographic|price|candlestick|trading)\b/i.test(searchableText);
+        return { page, info, relevance, width, height, aspectRatio, isLogo, isChart };
       }).sort((left, right) => right.relevance - left.relevance);
 
-      for (const { page, info, relevance } of relevantPages) {
+      for (const { page, info, relevance, width, height, aspectRatio, isLogo, isChart } of relevantPages) {
         const metadata = info?.extmetadata || {};
         const license = stripHtml(metadata.LicenseShortName?.value || "");
         const imageUrl = info?.thumburl || info?.url || "";
         if (relevance < 1) continue;
         if (!/^https:\/\//i.test(imageUrl) || !/^image\/(?:jpeg|png|webp)$/i.test(info?.mime || "")) continue;
+        // Blogger's theme crops post images into a landscape hero. Avoid square
+        // logos and small images that become oversized or lose their subject.
+        if (isLogo || isChart || width < 640 || height < 400 || aspectRatio < 1.4 || aspectRatio > 2.2) continue;
         if (!allowedLicense(license)) continue;
 
         const filePage = `${COMMONS_FILE_PAGE}${encodeURIComponent(String(page.title || "").replaceAll(" ", "_"))}`;
