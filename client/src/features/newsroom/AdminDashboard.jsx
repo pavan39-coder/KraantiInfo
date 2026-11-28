@@ -176,19 +176,20 @@ function AdminDashboard({ onExit, token, onLogin, requireAuth }) {
     }
   }
 
-  async function syncPublishedArticleToBlogger(article) {
+  async function syncPublishedArticleToBlogger(article, { refresh = false } = {}) {
     setBusy(true);
     setError("");
     setRunStatus("");
     try {
       const response = await fetch(`${API}/admin/editorial/articles/${article._id}/blogger-sync`, {
         method: "POST",
-        headers: authorization
+        headers: { "Content-Type": "application/json", ...authorization },
+        body: JSON.stringify({ refresh })
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "This article could not be synced to Blogger.");
       setRunStatus(payload.blogger?.status === "published"
-        ? `Blogger copy published · ${article.title}`
+        ? `${refresh ? "Blogger copy refreshed" : "Blogger copy published"} · ${article.title}`
         : `Blogger sync status: ${payload.blogger?.status || "unknown"} · ${article.title}`);
       await refreshEditorial();
     } catch (err) {
@@ -443,7 +444,7 @@ function AdminDashboard({ onExit, token, onLogin, requireAuth }) {
             </div>
             <div className="candidate-buttons">
               {syncStatus === "published"
-                ? <span className="candidate-count">Synced</span>
+                ? <button className="candidate-action" disabled={busy || !overview.blogger?.enabled || !overview.blogger?.configured} onClick={() => syncPublishedArticleToBlogger(article, { refresh: true })}><Newspaper size={14} /> Refresh Blogger copy</button>
                 : <button className="candidate-action" disabled={busy || !overview.blogger?.enabled || !overview.blogger?.configured} onClick={() => syncPublishedArticleToBlogger(article)}><Newspaper size={14} /> Sync this post</button>}
             </div>
           </article>;

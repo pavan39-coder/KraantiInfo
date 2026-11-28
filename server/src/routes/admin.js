@@ -497,7 +497,7 @@ router.post("/editorial/articles/:id/blogger-sync", async (req, res, next) => {
     if (!isBloggerPublishingEnabled() || !isBloggerConfigured()) {
       return res.status(503).json({ error: "Enable Blogger auto-publishing and configure the Blogger OAuth credentials and blog ID on the backend first." });
     }
-    const blogger = await publishArticleToBlogger(article);
+    const blogger = await publishArticleToBlogger(article, { force: req.body?.refresh === true });
     res.json({ data: article, blogger });
   } catch (error) {
     if (/^Google OAuth|^Blogger API/.test(error.message)) return res.status(502).json({ error: error.message });

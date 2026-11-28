@@ -73,7 +73,7 @@ export function buildBloggerContent(article, articleUrl = "") {
     .join("\n");
   const imageUrl = /^https:\/\//i.test(article.image || "") ? article.image : "";
   const image = imageUrl
-    ? `<p><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.imageAlt || article.title)}" /></p>`
+    ? `<p style="margin:1rem 0;text-align:center"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.imageAlt || article.title)}" style="display:block;width:auto;max-width:100%;max-height:480px;height:auto;object-fit:contain;margin:0 auto" /></p>`
     : "";
   const imageAttributionUrl = /^https:\/\//i.test(article.imageAttributionUrl || "") ? article.imageAttributionUrl : "";
   const imageLicenseUrl = /^https:\/\//i.test(article.imageLicenseUrl || "") ? article.imageLicenseUrl : "";
@@ -187,7 +187,19 @@ export async function publishArticleToBlogger(article, { force = false } = {}) {
     let post = article.bloggerSync?.postId
       ? await bloggerRequest(`/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(article.bloggerSync.postId)}?fetchBody=false`)
       : await findExistingPost(blogId, label);
-    if (!post) {
+    if (post && force) {
+      post = await bloggerRequest(`/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(post.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          kind: "blogger#post",
+          id: post.id,
+          blog: { id: blogId },
+          title: article.title,
+          content: buildBloggerContent(article, articleUrl(article)),
+          labels
+        })
+      });
+    } else if (!post) {
       post = await bloggerRequest(`/blogs/${encodeURIComponent(blogId)}/posts?isDraft=false`, {
         method: "POST",
         body: JSON.stringify({
