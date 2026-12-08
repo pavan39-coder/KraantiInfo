@@ -12,6 +12,8 @@ const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
 const MAX_OPENROUTER_DRAFT_REQUESTS = 2;
 const MAX_OPENROUTER_MODELS_PER_DRAFT = 1;
+const OPENROUTER_INITIAL_DRAFT_MAX_TOKENS = 5000;
+const OPENROUTER_TRUNCATED_DRAFT_MAX_TOKENS = 12000;
 const OPENROUTER_FREE_PROVIDER_OPTIONS = {
   ignore: ["google-ai-studio"],
   max_price: { prompt: 0, completion: 0 },
@@ -152,8 +154,8 @@ function draftRetryInstruction(error) {
   return `Your previous response was empty, malformed, or incomplete. Return one complete valid JSON object with string fields title, summary, body, category, verificationNotes, and seoKeywords (an array of 3–6 strings, with the primary search phrase first). The body must contain at least ${MINIMUM_ARTICLE_WORDS} words. Keep supported facts separate from context and do not invent current facts.`;
 }
 
-function canRetryNemotronWithoutReasoning(model, finishReason) {
-  return finishReason === "length" && /^nvidia\/nemotron-[^/]+:free$/i.test(model);
+function canRetryTruncatedFreeDraft(model, finishReason) {
+  return finishReason === "length" && (model === DEFAULT_DRAFT_MODEL || model.endsWith(":free"));
 }
 
 function parseDraft(content) {
@@ -412,10 +414,14 @@ export async function generateEditorialDraft(candidate, {
               body: JSON.stringify({
                 model: retryModel,
                 temperature: 0.2,
-                max_tokens: 5000,
+                max_tokens: retryWithoutReasoning
+                  ? OPENROUTER_TRUNCATED_DRAFT_MAX_TOKENS
+                  : OPENROUTER_INITIAL_DRAFT_MAX_TOKENS,
                 provider: OPENROUTER_FREE_PROVIDER_OPTIONS,
                 response_format: { type: "json_object" },
-                ...(retryWithoutReasoning || retryModel.startsWith("google/gemma-4-") ? { reasoning: { enabled: false } } : {}),
+                ...(retryWithoutReasoning || retryModel.startsWith("google/gemma-4-")
+                  ? { reasoning: { effort: "none" } }
+                  : {}),
                 messages: requestMessages
               })
             });
@@ -480,14 +486,15 @@ export async function generateEditorialDraft(candidate, {
             const finishReason = payload.choices?.[0]?.finish_reason;
             const responseModel = payload.model || requestedModel;
             lastFormatError = new Error(`The AI provider (${responseModel}) returned no article draft${finishReason ? `; finish reason: ${finishReason}` : ""}. Please retry.`);
-            if (attempt === 0 && canRetryNemotronWithoutReasoning(responseModel, finishReason)) {
-              // Nemotron 3.x has reasoning enabled by default. The 5,000-token
-              // response budget can be consumed entirely by hidden reasoning,
-              // leaving no JSON article. Retry the exact free model selected by
-              // the router with reasoning disabled; the zero-price cap remains.
-              retryModel = responseModel;
+            if (attempt === 0 && canRetryTruncatedFreeDraft(responseModel, finishReason)) {
+              // A free model can use the whole response budget for hidden
+              // reasoning. Retry through the free router so it can select a
+              // different endpoint, explicitly disable reasoning, and leave
+              // enough output budget for the JSON article. The zero-price cap
+              // remains in force on both attempts.
+              retryModel = DEFAULT_DRAFT_MODEL;
               retryWithoutReasoning = true;
-              retryInstruction = "The previous attempt used the entire output budget for reasoning and returned no article. Reason internally only as needed, then return the complete JSON article now."
+              retryInstruction = "The previous attempt exhausted its output budget without returning a usable article. Set reasoning effort to none and return the complete JSON article now."
                 + ` The body must contain at least ${MINIMUM_ARTICLE_WORDS} words.`;
               await waitBeforeRetry();
               continue;
@@ -503,7 +510,14 @@ export async function generateEditorialDraft(candidate, {
             return { ...parseDraft(content), model: payload.model || retryModel };
           } catch (error) {
             lastFormatError = error;
-            retryInstruction = draftRetryInstruction(error);
+            if (attempt === 0 && canRetryTruncatedFreeDraft(payload.model || retryModel, payload.choices?.[0]?.finish_reason)) {
+              retryModel = DEFAULT_DRAFT_MODEL;
+              retryWithoutReasoning = true;
+              retryInstruction = "The previous free-model response was truncated before it produced a complete JSON article. Set reasoning effort to none and return the full article in valid JSON."
+                + ` The body must contain at least ${MINIMUM_ARTICLE_WORDS} words.`;
+            } else {
+              retryInstruction = draftRetryInstruction(error);
+            }
             if (attempt === 0) {
               await waitBeforeRetry();
               continue;
