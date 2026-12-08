@@ -21,16 +21,10 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: GEMINI_MODEL
-        value: gemini-3.8-flash
-      - key: GEMINI_FALLBACK_MODELS
-        value: gemini-3.6-flash,gemini-3.5-flash-lite
       - key: OPENROUTER_MODEL
         value: openrouter/free
       - key: OPENROUTER_FALLBACK_MODELS
-        value: google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free,xingchen-agi/xing4.0-29b-a4b:free,dots-studio/dots-3-note-preview:free
+        value: qwen/qwen3.8-27b:free,nvidia/nemotron-3.5-super-vl:free,openai/gpt-oss-120b:free,liquid/lfm-3-1.7b:free
       - key: NEWS_ENGINE_ENABLED
         value: "true"
       - key: NEWS_COLLECTION_INTERVAL_MINUTES

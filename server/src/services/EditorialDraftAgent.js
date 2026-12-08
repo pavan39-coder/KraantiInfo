@@ -3,32 +3,38 @@ import { countWords, MINIMUM_ARTICLE_WORDS } from "../utils/wordCount.js";
 
 const DEFAULT_DRAFT_MODEL = "openrouter/free";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
-const DEFAULT_GEMINI_FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
 const OPENROUTER_REQUEST_TIMEOUT_MS = 25000;
 const GEMINI_REQUEST_TIMEOUT_MS = 60000;
 const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
-const MAX_OPENROUTER_DRAFT_REQUESTS = 3;
-const MAX_OPENROUTER_MODELS_PER_DRAFT = 2;
+const MAX_OPENROUTER_DRAFT_REQUESTS = 5;
+const MAX_OPENROUTER_MODELS_PER_DRAFT = 5;
+const OPENROUTER_FREE_PROVIDER_OPTIONS = {
+  ignore: ["google-ai-studio"],
+  max_price: { prompt: 0, completion: 0 },
+  require_parameters: true
+};
 const DEFAULT_FALLBACK_MODELS = [
-  "google/gemma-4-26b-a4b-it:free",
+  "qwen/qwen3.8-27b:free",
   "nvidia/nemotron-3.5-super-vl:free",
-  "xingchen-agi/xing4.0-29b-a4b:free",
-  "dots-studio/dots-3-note-preview:free"
+  "openai/gpt-oss-120b:free",
+  "liquid/lfm-3-1.7b:free"
 ];
 
 function configuredDraftModel() {
   const configuredModel = process.env.OPENROUTER_MODEL?.trim();
   // Honor OpenRouter's free router when configured. If its selected model
   // cannot return a valid JSON draft, the configured model fallbacks handle it.
-  return configuredModel || DEFAULT_DRAFT_MODEL;
+  return configuredModel === DEFAULT_DRAFT_MODEL || configuredModel?.endsWith(":free")
+    ? configuredModel
+    : DEFAULT_DRAFT_MODEL;
 }
 
 function configuredFallbackModels() {
   const configuredModels = (process.env.OPENROUTER_FALLBACK_MODELS || "")
     .split(",")
     .map(value => value.trim())
-    .filter(Boolean);
+    .filter(value => value === DEFAULT_DRAFT_MODEL || value.endsWith(":free"));
   return configuredModels.length ? configuredModels : DEFAULT_FALLBACK_MODELS;
 }
 
@@ -37,7 +43,7 @@ function configuredGeminiFallbackModels() {
     .split(",")
     .map(value => value.trim())
     .filter(Boolean);
-  return configuredModels.length ? configuredModels : DEFAULT_GEMINI_FALLBACK_MODELS;
+  return configuredModels.length ? configuredModels : ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
 }
 
 function extractMessageContent(payload) {
@@ -240,8 +246,13 @@ async function generateGeminiDraft({ apiKey, model, systemPrompt, userPrompt, fe
   }
   if (!response.ok) {
     const detail = cleanText(payload?.error?.message, 240).replace(/\s+/g, " ");
-    const error = new Error(`Gemini API returned HTTP ${response.status}${detail ? `: ${detail}` : ` (${payload?.error?.status || "request failed"})`}.`);
+    const unsupportedLocation = response.status === 400 && /user location is not supported/i.test(detail);
+    const message = unsupportedLocation
+      ? "Google Gemini rejected the hosted server's network location (HTTP 400). Trying more Gemini models will not help; move the API service to a Google-supported region or use another AI provider."
+      : `Gemini API returned HTTP ${response.status}${detail ? `: ${detail}` : ` (${payload?.error?.status || "request failed"})`}.`;
+    const error = new Error(message);
     error.status = response.status;
+    if (unsupportedLocation) error.code = "GEMINI_LOCATION_UNSUPPORTED";
     throw error;
   }
 
@@ -276,6 +287,7 @@ async function generateWithGeminiFallback({ apiKey, model, fallbackModels, syste
         timeoutMs: index === 0 ? GEMINI_REQUEST_TIMEOUT_MS : GEMINI_FALLBACK_REQUEST_TIMEOUT_MS
       });
     } catch (error) {
+      if (error?.code === "GEMINI_LOCATION_UNSUPPORTED") throw error;
       failures.push(`${requestedModel}: ${error.message}`);
       if (!shouldTryGeminiFallback(error) || index === models.length - 1) break;
       if ([408, 429, 500, 502, 503, 504].includes(error.status)) await waitBeforeRetry();
@@ -323,7 +335,9 @@ function normalizeSource(candidate) {
 
 export async function generateEditorialDraft(candidate, {
   apiKey = process.env.OPENROUTER_API_KEY,
-  geminiApiKey = process.env.GEMINI_API_KEY,
+  // Direct Gemini is deliberately opt-in; the production flow uses zero-price
+  // OpenRouter endpoints only, even if an old GEMINI_API_KEY remains in Render.
+  geminiApiKey = "",
   geminiModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
   geminiFallbackModels = configuredGeminiFallbackModels(),
   model = configuredDraftModel(),
@@ -401,6 +415,7 @@ export async function generateEditorialDraft(candidate, {
                 model: requestedModel,
                 temperature: 0.2,
                 max_tokens: 5000,
+                provider: OPENROUTER_FREE_PROVIDER_OPTIONS,
                 response_format: { type: "json_object" },
                 ...(requestedModel.startsWith("google/gemma-4-") ? { reasoning: { enabled: false } } : {}),
                 messages: requestMessages
@@ -506,7 +521,7 @@ export async function generateEditorialDraft(candidate, {
     }
   }
 
-  throw openRouterError || lastFormatError || new Error("No configured AI provider returned a valid article draft.");
+  throw openRouterError || lastFormatError || new Error("No configured free OpenRouter model returned a valid article draft.");
 }
 
 export async function selectAndGenerateEditorialDraft(candidates, {
@@ -558,6 +573,7 @@ export async function selectAndGenerateEditorialDraft(candidates, {
           model: requestedModel,
           temperature: 0.2,
           max_tokens: 1000,
+          provider: OPENROUTER_FREE_PROVIDER_OPTIONS,
           response_format: { type: "json_object" },
           ...(requestedModel.startsWith("google/gemma-4-") ? { reasoning: { enabled: false } } : {}),
           messages
