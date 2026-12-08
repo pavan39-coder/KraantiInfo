@@ -10,41 +10,23 @@ const OPENROUTER_REQUEST_TIMEOUT_MS = 75000;
 const GEMINI_REQUEST_TIMEOUT_MS = 60000;
 const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
-const MAX_OPENROUTER_DRAFT_REQUESTS = 5;
-const MAX_OPENROUTER_MODELS_PER_DRAFT = 5;
-const RETIRED_FREE_MODEL_IDS = new Set([
-  "qwen/qwen3.8-27b:free",
-  "openai/gpt-oss-120b:free"
-]);
+const MAX_OPENROUTER_DRAFT_REQUESTS = 2;
+const MAX_OPENROUTER_MODELS_PER_DRAFT = 1;
 const OPENROUTER_FREE_PROVIDER_OPTIONS = {
   ignore: ["google-ai-studio"],
   max_price: { prompt: 0, completion: 0 },
   require_parameters: true
 };
-const DEFAULT_FALLBACK_MODELS = [
-  "nvidia/nemotron-3.5-super-vl:free",
-  "nvidia/nemotron-3-ultra-550b-a55b:free",
-  "google/gemma-4-26b-a4b-it:free",
-  "nvidia/nemotron-3.5-lightning:free"
-];
-
 function configuredDraftModel() {
-  const configuredModel = process.env.OPENROUTER_MODEL?.trim();
-  // Honor OpenRouter's free router when configured. If its selected model
-  // cannot return a valid JSON draft, the configured model fallbacks handle it.
-  return (configuredModel === DEFAULT_DRAFT_MODEL || configuredModel?.endsWith(":free")) &&
-    !RETIRED_FREE_MODEL_IDS.has(configuredModel)
-    ? configuredModel
-    : DEFAULT_DRAFT_MODEL;
+  // Never pin a free-model slug: OpenRouter's free router selects a currently
+  // available endpoint that supports the JSON response format used below.
+  return DEFAULT_DRAFT_MODEL;
 }
 
 function configuredFallbackModels() {
-  const configuredModels = (process.env.OPENROUTER_FALLBACK_MODELS || "")
-    .split(",")
-    .map(value => value.trim())
-    .filter(value => (value === DEFAULT_DRAFT_MODEL || value.endsWith(":free")) && !RETIRED_FREE_MODEL_IDS.has(value));
-  return [...new Set([...configuredModels, ...DEFAULT_FALLBACK_MODELS])]
-    .slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT - 1);
+  // Direct model slugs can lose free access or stop supporting response_format.
+  // Retry the dynamic free router instead of carrying a brittle slug list.
+  return [];
 }
 
 function configuredGeminiFallbackModels() {
@@ -460,7 +442,9 @@ export async function generateEditorialDraft(candidate, {
             if (response.status === 404 || response.status === 400 || response.status >= 500) {
               const details = await openRouterFailureDetails(response);
               lastFormatError = new Error(openRouterFailureMessage(response.status, requestedModel, details));
-              if (response.status === 500 && attempt === 0) {
+              const freeRouterHasNoCompatibleEndpoint = requestedModel === DEFAULT_DRAFT_MODEL &&
+                response.status === 404 && /no endpoints found/i.test(details.message);
+              if ((response.status === 500 || freeRouterHasNoCompatibleEndpoint) && attempt === 0) {
                 await waitBeforeRetry();
                 continue;
               }
