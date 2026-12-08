@@ -32,7 +32,8 @@ function configuredDraftModel() {
   const configuredModel = process.env.OPENROUTER_MODEL?.trim();
   // Honor OpenRouter's free router when configured. If its selected model
   // cannot return a valid JSON draft, the configured model fallbacks handle it.
-  return configuredModel === DEFAULT_DRAFT_MODEL || configuredModel?.endsWith(":free")
+  return (configuredModel === DEFAULT_DRAFT_MODEL || configuredModel?.endsWith(":free")) &&
+    !RETIRED_FREE_MODEL_IDS.has(configuredModel)
     ? configuredModel
     : DEFAULT_DRAFT_MODEL;
 }
