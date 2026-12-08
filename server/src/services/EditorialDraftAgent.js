@@ -152,6 +152,10 @@ function draftRetryInstruction(error) {
   return `Your previous response was empty, malformed, or incomplete. Return one complete valid JSON object with string fields title, summary, body, category, verificationNotes, and seoKeywords (an array of 3–6 strings, with the primary search phrase first). The body must contain at least ${MINIMUM_ARTICLE_WORDS} words. Keep supported facts separate from context and do not invent current facts.`;
 }
 
+function canRetryNemotronWithoutReasoning(model, finishReason) {
+  return finishReason === "length" && /^nvidia\/nemotron-[^/]+:free$/i.test(model);
+}
+
 function parseDraft(content) {
   const normalizedContent = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   let parsed;
@@ -383,6 +387,8 @@ export async function generateEditorialDraft(candidate, {
     try {
       for (const requestedModel of models) {
         let retryInstruction = "";
+        let retryModel = requestedModel;
+        let retryWithoutReasoning = false;
         for (let attempt = 0; attempt < 2 && openRouterRequests < MAX_OPENROUTER_DRAFT_REQUESTS; attempt += 1) {
           openRouterRequests += 1;
           const requestMessages = attempt === 0 || !retryInstruction ? messages : [
@@ -404,12 +410,12 @@ export async function generateEditorialDraft(candidate, {
                 "X-Title": "KraantiInfo"
               },
               body: JSON.stringify({
-                model: requestedModel,
+                model: retryModel,
                 temperature: 0.2,
                 max_tokens: 5000,
                 provider: OPENROUTER_FREE_PROVIDER_OPTIONS,
                 response_format: { type: "json_object" },
-                ...(requestedModel.startsWith("google/gemma-4-") ? { reasoning: { enabled: false } } : {}),
+                ...(retryWithoutReasoning || retryModel.startsWith("google/gemma-4-") ? { reasoning: { enabled: false } } : {}),
                 messages: requestMessages
               })
             });
@@ -428,7 +434,7 @@ export async function generateEditorialDraft(candidate, {
               throw new Error("OpenRouter rejected the server API key. Check OPENROUTER_API_KEY in server/.env.");
             }
             if (response.status === 429) {
-              const isFreeModel = requestedModel === "openrouter/free" || requestedModel.endsWith(":free");
+              const isFreeModel = retryModel === "openrouter/free" || retryModel.endsWith(":free");
               const rateLimit = await openRouterRateLimitDetails(response);
               if (rateLimit.platformLimit) throw new Error(rateLimitMessage(rateLimit));
               lastFormatError = new Error(isFreeModel
@@ -441,8 +447,8 @@ export async function generateEditorialDraft(candidate, {
             }
             if (response.status === 404 || response.status === 400 || response.status >= 500) {
               const details = await openRouterFailureDetails(response);
-              lastFormatError = new Error(openRouterFailureMessage(response.status, requestedModel, details));
-              const freeRouterHasNoCompatibleEndpoint = requestedModel === DEFAULT_DRAFT_MODEL &&
+              lastFormatError = new Error(openRouterFailureMessage(response.status, retryModel, details));
+              const freeRouterHasNoCompatibleEndpoint = retryModel === DEFAULT_DRAFT_MODEL &&
                 response.status === 404 && /no endpoints found/i.test(details.message);
               if ((response.status === 500 || freeRouterHasNoCompatibleEndpoint) && attempt === 0) {
                 await waitBeforeRetry();
@@ -460,8 +466,8 @@ export async function generateEditorialDraft(candidate, {
             const timedOut = isTransientNetworkError(error);
             const contentType = response.headers?.get?.("content-type") || "unknown content type";
             lastFormatError = timedOut
-              ? new Error(`OpenRouter model ${requestedModel} did not finish its response within ${Math.round(OPENROUTER_REQUEST_TIMEOUT_MS / 1000)} seconds.`)
-              : new Error(`The AI provider returned an unreadable response (HTTP ${response.status}, ${contentType}, ${requestedModel}). Please retry.`);
+              ? new Error(`OpenRouter model ${retryModel} did not finish its response within ${Math.round(OPENROUTER_REQUEST_TIMEOUT_MS / 1000)} seconds.`)
+              : new Error(`The AI provider returned an unreadable response (HTTP ${response.status}, ${contentType}, ${retryModel}). Please retry.`);
             retryInstruction = draftRetryInstruction(lastFormatError);
             if (attempt === 0 && !timedOut) {
               await waitBeforeRetry();
@@ -474,6 +480,18 @@ export async function generateEditorialDraft(candidate, {
             const finishReason = payload.choices?.[0]?.finish_reason;
             const responseModel = payload.model || requestedModel;
             lastFormatError = new Error(`The AI provider (${responseModel}) returned no article draft${finishReason ? `; finish reason: ${finishReason}` : ""}. Please retry.`);
+            if (attempt === 0 && canRetryNemotronWithoutReasoning(responseModel, finishReason)) {
+              // Nemotron 3.x has reasoning enabled by default. The 5,000-token
+              // response budget can be consumed entirely by hidden reasoning,
+              // leaving no JSON article. Retry the exact free model selected by
+              // the router with reasoning disabled; the zero-price cap remains.
+              retryModel = responseModel;
+              retryWithoutReasoning = true;
+              retryInstruction = "The previous attempt used the entire output budget for reasoning and returned no article. Reason internally only as needed, then return the complete JSON article now."
+                + ` The body must contain at least ${MINIMUM_ARTICLE_WORDS} words.`;
+              await waitBeforeRetry();
+              continue;
+            }
             retryInstruction = draftRetryInstruction(lastFormatError);
             if (attempt === 0) {
               await waitBeforeRetry();
@@ -482,7 +500,7 @@ export async function generateEditorialDraft(candidate, {
             break;
           }
           try {
-            return { ...parseDraft(content), model: payload.model || requestedModel };
+            return { ...parseDraft(content), model: payload.model || retryModel };
           } catch (error) {
             lastFormatError = error;
             retryInstruction = draftRetryInstruction(error);
