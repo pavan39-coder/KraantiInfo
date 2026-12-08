@@ -12,16 +12,20 @@ const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
 const MAX_OPENROUTER_DRAFT_REQUESTS = 5;
 const MAX_OPENROUTER_MODELS_PER_DRAFT = 5;
+const RETIRED_FREE_MODEL_IDS = new Set([
+  "qwen/qwen3.8-27b:free",
+  "openai/gpt-oss-120b:free"
+]);
 const OPENROUTER_FREE_PROVIDER_OPTIONS = {
   ignore: ["google-ai-studio"],
   max_price: { prompt: 0, completion: 0 },
   require_parameters: true
 };
 const DEFAULT_FALLBACK_MODELS = [
-  "qwen/qwen3.8-27b:free",
   "nvidia/nemotron-3.5-super-vl:free",
-  "openai/gpt-oss-120b:free",
-  "liquid/lfm-3-1.7b:free"
+  "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "nvidia/nemotron-3.5-lightning:free"
 ];
 
 function configuredDraftModel() {
@@ -37,8 +41,9 @@ function configuredFallbackModels() {
   const configuredModels = (process.env.OPENROUTER_FALLBACK_MODELS || "")
     .split(",")
     .map(value => value.trim())
-    .filter(value => value === DEFAULT_DRAFT_MODEL || value.endsWith(":free"));
-  return configuredModels.length ? configuredModels : DEFAULT_FALLBACK_MODELS;
+    .filter(value => (value === DEFAULT_DRAFT_MODEL || value.endsWith(":free")) && !RETIRED_FREE_MODEL_IDS.has(value));
+  return [...new Set([...configuredModels, ...DEFAULT_FALLBACK_MODELS])]
+    .slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT - 1);
 }
 
 function configuredGeminiFallbackModels() {
