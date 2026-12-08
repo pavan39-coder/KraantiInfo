@@ -3,7 +3,10 @@ import { countWords, MINIMUM_ARTICLE_WORDS } from "../utils/wordCount.js";
 
 const DEFAULT_DRAFT_MODEL = "openrouter/free";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
-const OPENROUTER_REQUEST_TIMEOUT_MS = 25000;
+// Free providers can take longer to generate a 500+ word Hindi article. A short
+// timeout aborts the response body mid-stream, which otherwise looks like
+// malformed JSON to the newsroom and discards a usable response.
+const OPENROUTER_REQUEST_TIMEOUT_MS = 75000;
 const GEMINI_REQUEST_TIMEOUT_MS = 60000;
 const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
@@ -409,6 +412,7 @@ export async function generateEditorialDraft(candidate, {
               headers: {
                 Authorization: `Bearer ${apiKey}`,
                 "Content-Type": "application/json",
+                Accept: "application/json",
                 "X-Title": "KraantiInfo"
               },
               body: JSON.stringify({
@@ -462,10 +466,14 @@ export async function generateEditorialDraft(candidate, {
           let payload;
           try {
             payload = await response.json();
-          } catch {
-            lastFormatError = new Error("The AI provider returned an unreadable response. Please retry.");
+          } catch (error) {
+            const timedOut = isTransientNetworkError(error);
+            const contentType = response.headers?.get?.("content-type") || "unknown content type";
+            lastFormatError = timedOut
+              ? new Error(`OpenRouter model ${requestedModel} did not finish its response within ${Math.round(OPENROUTER_REQUEST_TIMEOUT_MS / 1000)} seconds.`)
+              : new Error(`The AI provider returned an unreadable response (HTTP ${response.status}, ${contentType}, ${requestedModel}). Please retry.`);
             retryInstruction = draftRetryInstruction(lastFormatError);
-            if (attempt === 0) {
+            if (attempt === 0 && !timedOut) {
               await waitBeforeRetry();
               continue;
             }
