@@ -92,7 +92,7 @@ function App() {
   const [questions, setQuestions] = useState([]);
   const [question, setQuestion] = useState("");
   const [assistantLoading, setAssistantLoading] = useState(false);
-  const [apiStatus, setApiStatus] = useState("demo");
+  const [apiStatus, setApiStatus] = useState(import.meta.env.PROD ? "loading" : "demo");
   const [saveMessage, setSaveMessage] = useState("");
 
   useEffect(() => {
@@ -293,7 +293,7 @@ function App() {
       <div className="utility-bar">
         <div className="utility-inner">
           <span>{formatDate(new Date())} <i /> New Delhi</span>
-          <div className="utility-right"><span className="demo-indicator"><span /> {apiStatus === "demo" ? "DEMO EDITION" : apiStatus === "unavailable" ? "NEWSROOM OFFLINE" : "LIVE EDITION"}</span><button onClick={() => setAdminOpen(!adminOpen)}>Newsroom <ArrowUpRight size={13} /></button></div>
+          <div className="utility-right"><span className="demo-indicator"><span /> {apiStatus === "demo" ? "DEMO EDITION" : apiStatus === "loading" ? "LOADING NEWS" : apiStatus === "unavailable" ? "NEWSROOM OFFLINE" : "LIVE EDITION"}</span><button onClick={() => setAdminOpen(!adminOpen)}>Newsroom <ArrowUpRight size={13} /></button></div>
         </div>
       </div>
 
@@ -376,7 +376,7 @@ function App() {
             <div className="edition-line"><span><span className="live-dot" /> THE INDIA EDITION</span><span>Independent journalism. Informed perspectives.</span><span>Updated {formatIndianTime(new Date())} IST <ArrowDownRight size={14} /></span></div>
             {category !== "Top stories" && <div className="filter-heading"><span>Browsing</span><h1>{category}</h1><button onClick={() => openCategory("Top stories")}>Clear filter <X size={14} /></button></div>}
             {query && <div className="filter-heading search-result-heading"><span>Search results for</span><h1>“{query}”</h1><button onClick={() => setQuery("")}>Clear search <X size={14} /></button></div>}
-            {filteredStories.length === 0 ? <div className="empty-state"><Search size={25} /><h2>{apiStatus === "unavailable" ? "News feed is temporarily unavailable" : "No stories found"}</h2><p>{apiStatus === "unavailable" ? "Please check back soon for the latest KraantiInfo reports." : "Try another topic or browse all of our top stories."}</p><button onClick={() => { setQuery(""); openCategory("Top stories"); }}>Explore top stories</button></div> : (
+            {filteredStories.length === 0 ? <div className="empty-state"><Search size={25} /><h2>{apiStatus === "loading" ? "Connecting to the newsroom…" : apiStatus === "unavailable" ? "News feed is temporarily unavailable" : "No stories found"}</h2><p>{apiStatus === "loading" ? "The free news server may need up to a minute to wake up. Latest stories will appear automatically." : apiStatus === "unavailable" ? "Please check back soon for the latest KraantiInfo reports." : "Try another topic or browse all of our top stories."}</p>{apiStatus !== "loading" && <button onClick={() => { setQuery(""); openCategory("Top stories"); }}>Explore top stories</button>}</div> : (
               <>
                 <section className="lead-grid" aria-label="Top stories">
                   <a className="lead-story" href={`/article/${encodeURIComponent(leadStory._id)}`} onClick={event => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); openStory(leadStory); }}>
@@ -401,7 +401,7 @@ function App() {
           </div>
         )}
       </main>
-      <footer className="site-footer"><div className="footer-brand"><span className="brand-mark">K<span>.</span></span><div><strong>KRAANTIINFO</strong><span>NEWS, THOUGHTFULLY TOLD</span></div></div><p>Independent perspectives. Informed India.</p><div className="footer-links"><button onClick={() => setSaveMessage("About KraantiInfo — a newsroom built for clarity and context.")}>About</button><button onClick={() => setAdminOpen(true)}>The newsroom</button><span>© {new Date().getFullYear()} KraantiInfo <i /> {apiStatus === "demo" ? "Demo edition" : "Live edition"}</span></div></footer>
+      <footer className="site-footer"><div className="footer-brand"><span className="brand-mark">K<span>.</span></span><div><strong>KRAANTIINFO</strong><span>NEWS, THOUGHTFULLY TOLD</span></div></div><p>Independent perspectives. Informed India.</p><div className="footer-links"><button onClick={() => setSaveMessage("About KraantiInfo — a newsroom built for clarity and context.")}>About</button><button onClick={() => setAdminOpen(true)}>The newsroom</button><span>© {new Date().getFullYear()} KraantiInfo <i /> {apiStatus === "loading" ? "Connecting…" : apiStatus === "unavailable" ? "Temporarily offline" : apiStatus === "demo" ? "Demo edition" : "Live edition"}</span></div></footer>
     </div>
   );
 }

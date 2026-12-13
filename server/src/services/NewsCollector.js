@@ -538,8 +538,16 @@ export function startNewsCollectorScheduler({ afterCollection } = {}) {
   const requestedMinutes = Number(process.env.NEWS_COLLECTION_INTERVAL_MINUTES) || 30;
   const intervalMinutes = Math.min(Math.max(requestedMinutes, 5), 1440);
   const intervalMs = intervalMinutes * 60 * 1000;
-  console.log(`News collector scheduler enabled; first run in ${intervalMinutes} minutes.`);
-  const timer = setInterval(async () => {
+  let timer = null;
+  let stopped = false;
+
+  const scheduleNextRun = delayMs => {
+    if (stopped) return;
+    timer = setTimeout(runCollection, delayMs);
+    timer.unref();
+  };
+
+  const runCollection = async () => {
     try {
       const result = await collectEnabledSources();
       console.log("Scheduled news collection completed:", result);
@@ -550,7 +558,35 @@ export function startNewsCollectorScheduler({ afterCollection } = {}) {
     } catch (error) {
       console.error("Scheduled news collection failed:", error.message);
     }
-  }, intervalMs);
-  timer.unref();
-  return timer;
+    scheduleNextRun(intervalMs);
+  };
+
+  const scheduleFromPersistedSourceState = async () => {
+    try {
+      // Render's free instances sleep and restart. Use MongoDB's last fetch
+      // timestamp so a cold start collects immediately when the normal interval
+      // has already elapsed, while avoiding duplicate runs on quick restarts.
+      const oldestSource = await NewsSource.findOne({ enabled: true })
+        .sort({ lastFetchedAt: 1 })
+        .select("lastFetchedAt")
+        .lean();
+      const lastFetchedAt = oldestSource?.lastFetchedAt ? new Date(oldestSource.lastFetchedAt).getTime() : 0;
+      const elapsedMs = lastFetchedAt ? Date.now() - lastFetchedAt : intervalMs;
+      const initialDelayMs = Math.max(0, intervalMs - Math.max(0, elapsedMs));
+      const initialDelayMinutes = Math.ceil(initialDelayMs / 60_000);
+      console.log(`News collector scheduler enabled; first run ${initialDelayMs === 0 ? "starts now" : `in ${initialDelayMinutes} minutes`}.`);
+      scheduleNextRun(initialDelayMs);
+    } catch (error) {
+      console.error("Could not read persisted news collection time; retrying collection scheduling shortly:", error.message);
+      scheduleNextRun(Math.min(intervalMs, 60_000));
+    }
+  };
+
+  void scheduleFromPersistedSourceState();
+  return {
+    stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    }
+  };
 }
