@@ -164,7 +164,7 @@ test("AI draft generation honors the configured OpenRouter free-model router", a
   }
 });
 
-test("AI draft generation retries malformed router output with a configured fallback model", async () => {
+test("AI draft generation moves malformed router output to a configured fallback model", async () => {
   const requests = [];
   const result = await generateEditorialDraft(candidate, {
     apiKey: "test-secret",
@@ -173,11 +173,11 @@ test("AI draft generation retries malformed router output with a configured fall
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body);
       requests.push(body.model);
-      return successfulResponse(requests.length <= 2 ? { ...draft, category: "Unknown" } : draft);
+      return successfulResponse(requests.length === 1 ? { ...draft, category: "Unknown" } : draft);
     }
   });
 
-  assert.deepEqual(requests, ["router-model", "router-model", "fallback-model"]);
+  assert.deepEqual(requests, ["router-model", "fallback-model"]);
   assert.equal(result.model, "fallback-model");
 });
 

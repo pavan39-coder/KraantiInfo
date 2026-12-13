@@ -26,6 +26,16 @@ function generatedDraft(overrides = {}) {
   };
 }
 
+async function reusableTestImage() {
+  return {
+    url: "https://images.example/news.jpg",
+    credit: "Test photographer",
+    attributionUrl: "https://images.example/source",
+    license: "CC BY 4.0",
+    licenseUrl: "https://creativecommons.org/licenses/by/4.0/"
+  };
+}
+
 test("automatic draft eligibility accepts a recent low-risk candidate with sufficient attribution and metadata", () => {
   assert.equal(assessAutoDraftCandidate(candidate, now), "");
 });
@@ -57,7 +67,10 @@ test("scheduled automation honors the persistent cooldown but leaves manual runs
   process.env.AI_AUTO_PROCESSING_ENABLED = "true";
   const stateQuery = {
     select() { return this; },
-    lean: async () => ({ lastScheduledAttemptAt: new Date(now.getTime() - 60 * 60 * 1000) })
+    lean: async () => ({
+      lastScheduledSuccessAt: new Date(now.getTime() - 60 * 60 * 1000),
+      lastScheduledAttemptAt: new Date(now.getTime() - 60 * 60 * 1000)
+    })
   };
   try {
     const result = await processCollectedCandidates({
@@ -108,6 +121,7 @@ test("scheduled automation drafts the highest-ranked candidate and sends metadat
       now,
       candidateModel,
       articleModel,
+      imageFinder: reusableTestImage,
       draftGenerator: async item => {
         assert.equal(String(item._id), "candidate-0");
         return generatedDraft();
@@ -153,6 +167,7 @@ test("all automatically generated stories remain in editorial review, including 
       now,
       candidateModel,
       articleModel,
+      imageFinder: reusableTestImage,
       draftGenerator: async () => generatedDraft({
         title: "The court reviews a local matter",
         verificationNotes: "Verify the details."
@@ -199,6 +214,7 @@ test("automatic publishing accepts reliability 75 only when the other recent, de
       now,
       candidateModel,
       articleModel,
+      imageFinder: reusableTestImage,
       draftGenerator: async () => generatedDraft({
         title: "A public technology service expands access",
         category: "Technology",
@@ -242,6 +258,7 @@ test("failed provider drafts are reported so editors can see why automation did 
       now,
       candidateModel,
       articleModel,
+      imageFinder: reusableTestImage,
       draftGenerator: async () => { throw new Error("The AI provider returned an incomplete article draft. Please retry."); }
     });
     assert.equal(result.enabled, true);

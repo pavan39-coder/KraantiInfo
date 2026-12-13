@@ -23,6 +23,26 @@ function scheduledProcessingCooldownMs() {
   return Math.min(Math.max(configuredHours, 1), 24) * 60 * 60 * 1000;
 }
 
+function scheduledProcessingRetryMs() {
+  const configuredMinutes = Number(process.env.NEWS_COLLECTION_INTERVAL_MINUTES) || 30;
+  return Math.min(Math.max(configuredMinutes, 5), 1440) * 60 * 1000;
+}
+
+async function recordScheduledAttempt(automationStateModel, now) {
+  try {
+    await automationStateModel.updateOne(
+      { key: SCHEDULED_PROCESSING_STATE_KEY },
+      {
+        $set: { lastScheduledAttemptAt: now },
+        $setOnInsert: { key: SCHEDULED_PROCESSING_STATE_KEY }
+      },
+      { upsert: true }
+    );
+  } catch (error) {
+    console.error(`Could not save the scheduled editorial-processing attempt: ${error.message}`);
+  }
+}
+
 export function assessAutoDraftCandidate(candidate, now = new Date()) {
   const source = candidate.source;
   if (!source || source.reliabilityScore < MIN_SOURCE_RELIABILITY) return "Source reliability is below the automatic processing threshold.";
@@ -101,23 +121,26 @@ export async function processCollectedCandidates({
   try {
     if (scheduled) {
       const state = await automationStateModel.findOne({ key: SCHEDULED_PROCESSING_STATE_KEY })
-        .select("lastScheduledAttemptAt")
+        .select("lastScheduledSuccessAt lastScheduledAttemptAt")
         .lean();
-      const lastAttemptAt = state?.lastScheduledAttemptAt ? new Date(state.lastScheduledAttemptAt).getTime() : 0;
-      if (lastAttemptAt && now.getTime() - lastAttemptAt < scheduledProcessingCooldownMs()) {
+      const lastSuccessAt = state?.lastScheduledSuccessAt ? new Date(state.lastScheduledSuccessAt).getTime() : 0;
+      if (lastSuccessAt && now.getTime() - lastSuccessAt < scheduledProcessingCooldownMs()) {
         return { enabled: true, skipped: "Scheduled AI processing is cooling down; manual draft generation remains available.", processed: 0, published: 0, review: 0 };
+      }
+      const lastAttemptAt = state?.lastScheduledAttemptAt ? new Date(state.lastScheduledAttemptAt).getTime() : 0;
+      if (lastAttemptAt && now.getTime() - lastAttemptAt < scheduledProcessingRetryMs()) {
+        return { enabled: true, skipped: "A scheduled attempt just ran; automation will retry after the next collection interval.", processed: 0, published: 0, review: 0 };
       }
     }
 
+    let autoPublishLimitReached = false;
     if (isAutomaticPublishingEnabled() && typeof articleModel.countDocuments === "function") {
       const autoPublishedToday = await articleModel.countDocuments({
         status: "published",
         autoPublished: true,
         publishedAt: { $gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) }
       });
-      if (autoPublishedToday >= AUTO_PUBLISH_MAX_PER_DAY) {
-        return { enabled: true, skipped: "The two-article automatic publishing limit for the last 24 hours has been reached.", processed: 0, published: 0, review: 0 };
-      }
+      autoPublishLimitReached = autoPublishedToday >= AUTO_PUBLISH_MAX_PER_DAY;
     }
 
     const candidates = await candidateModel.find({ status: "collected" })
@@ -149,6 +172,8 @@ export async function processCollectedCandidates({
       return { enabled: true, considered: candidates.length, eligible: eligible.length, processed: 0, published: 0, review: 0, failed: 0, failures: [] };
     }
 
+    if (scheduled) await recordScheduledAttempt(automationStateModel, now);
+
     // The queue is already ranked by source reliability, permitted reporting detail,
     // useful media, and freshness. Use that ranking instead of spending a second
     // model request just to choose a story.
@@ -164,13 +189,6 @@ export async function processCollectedCandidates({
       }
     }
     if (!candidate) {
-      if (scheduled) {
-        await automationStateModel.updateOne(
-          { key: SCHEDULED_PROCESSING_STATE_KEY },
-          { $set: { lastScheduledAttemptAt: now }, $setOnInsert: { key: SCHEDULED_PROCESSING_STATE_KEY } },
-          { upsert: true }
-        );
-      }
       return {
         enabled: true,
         considered: candidates.length,
@@ -186,20 +204,15 @@ export async function processCollectedCandidates({
       selectionReason: "Ranked by source reliability, permitted reporting detail, media, and freshness.",
       selectionScore: candidate.source.reliabilityScore
     };
-    if (scheduled) {
-      await automationStateModel.updateOne(
-        { key: SCHEDULED_PROCESSING_STATE_KEY },
-        { $set: { lastScheduledAttemptAt: now }, $setOnInsert: { key: SCHEDULED_PROCESSING_STATE_KEY } },
-        { upsert: true }
-      );
-    }
     const generated = {
       ...await draftGenerator(candidate, { language: outputLanguage }),
       selectedCandidateId: selection.selectedCandidateId,
       selectionReason: selection.selectionReason,
       selectionScore: selection.selectionScore
     };
-    const autoPublishReviewReason = assessAutoPublishCandidate(candidate, { ...generated, imageUrl: image.url }, now);
+    const autoPublishReviewReason = autoPublishLimitReached
+      ? `The ${AUTO_PUBLISH_MAX_PER_DAY}-article automatic publishing limit for the last 24 hours has been reached.`
+      : assessAutoPublishCandidate(candidate, { ...generated, imageUrl: image.url }, now);
     const shouldAutoPublish = !autoPublishReviewReason;
     const sourceBasisDisclosure = countWords(candidate.contentText) >= MINIMUM_ARTICLE_WORDS
       ? "AI-assisted draft based on the source's permitted full text; not independently verified."
@@ -236,6 +249,20 @@ export async function processCollectedCandidates({
     });
     const finalStatus = shouldAutoPublish ? "published" : "review";
     await candidateModel.updateOne({ _id: candidate._id, status: "collected" }, { $set: { status: finalStatus } });
+    if (scheduled) {
+      try {
+        await automationStateModel.updateOne(
+          { key: SCHEDULED_PROCESSING_STATE_KEY },
+          {
+            $set: { lastScheduledSuccessAt: now, lastScheduledAttemptAt: now },
+            $setOnInsert: { key: SCHEDULED_PROCESSING_STATE_KEY }
+          },
+          { upsert: true }
+        );
+      } catch (error) {
+        console.error(`Could not save the successful editorial-processing time: ${error.message}`);
+      }
+    }
     let blogger = { status: "skipped" };
     if (shouldAutoPublish) {
       try {

@@ -3,22 +3,26 @@ import { countWords, MINIMUM_ARTICLE_WORDS } from "../utils/wordCount.js";
 
 const DEFAULT_DRAFT_MODEL = "openrouter/free";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
-// Free providers can take longer to generate a 500+ word Hindi article. A short
-// timeout aborts the response body mid-stream, which otherwise looks like
-// malformed JSON to the newsroom and discards a usable response.
-const OPENROUTER_REQUEST_TIMEOUT_MS = 75000;
+// Keep one slow free endpoint from consuming the whole scheduled processing run.
+const OPENROUTER_REQUEST_TIMEOUT_MS = 45000;
+const OPENROUTER_CATALOG_TIMEOUT_MS = 8000;
 const GEMINI_REQUEST_TIMEOUT_MS = 60000;
 const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
-const MAX_OPENROUTER_DRAFT_REQUESTS = 2;
-const MAX_OPENROUTER_MODELS_PER_DRAFT = 1;
-const OPENROUTER_INITIAL_DRAFT_MAX_TOKENS = 5000;
-const OPENROUTER_TRUNCATED_DRAFT_MAX_TOKENS = 12000;
+const MAX_OPENROUTER_DRAFT_REQUESTS = 3;
+const MAX_OPENROUTER_MODELS_PER_DRAFT = 3;
+const OPENROUTER_DRAFT_MAX_TOKENS = 6500;
 const OPENROUTER_FREE_PROVIDER_OPTIONS = {
   ignore: ["google-ai-studio"],
   max_price: { prompt: 0, completion: 0 },
   require_parameters: true
 };
+const STATIC_FREE_MODEL_FALLBACKS = [
+  { id: "nvidia/nemotron-3.5-super-vl:free", reasoningEffort: "none" },
+  { id: "google/gemma-4-31b-it:free", reasoningEffort: "none" },
+  { id: "google/gemma-4-26b-a4b-it:free", reasoningEffort: "none" }
+];
+const PREFERRED_FREE_MODEL_IDS = STATIC_FREE_MODEL_FALLBACKS.map(model => model.id);
 function configuredDraftModel() {
   // Never pin a free-model slug: OpenRouter's free router selects a currently
   // available endpoint that supports the JSON response format used below.
@@ -26,9 +30,45 @@ function configuredDraftModel() {
 }
 
 function configuredFallbackModels() {
-  // Direct model slugs can lose free access or stop supporting response_format.
-  // Retry the dynamic free router instead of carrying a brittle slug list.
+  // Runtime catalog discovery below validates free pricing and JSON support.
   return [];
+}
+
+async function discoverFreeFallbackModels(fetchImpl) {
+  try {
+    const response = await fetchImpl("https://openrouter.ai/api/v1/models", {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(OPENROUTER_CATALOG_TIMEOUT_MS)
+    });
+    if (!response.ok) return STATIC_FREE_MODEL_FALLBACKS;
+    const payload = await response.json();
+    if (!Array.isArray(payload?.data)) return [];
+
+    const compatible = payload.data.filter(model =>
+      model.id && model.id !== DEFAULT_DRAFT_MODEL &&
+      Number(model.pricing?.prompt) === 0 && Number(model.pricing?.completion) === 0 &&
+      model.architecture?.output_modalities?.includes("text") &&
+      model.endpoints?.includes("/api/v1/chat/completions") &&
+      model.supported_parameters?.includes("response_format") &&
+      Number(model.top_provider?.max_completion_tokens) >= OPENROUTER_DRAFT_MAX_TOKENS &&
+      model.reasoning?.mandatory !== true
+    );
+    const byId = new Map(compatible.map(model => [model.id, model]));
+    const ordered = [
+      ...PREFERRED_FREE_MODEL_IDS.filter(id => byId.has(id)).map(id => byId.get(id)),
+      ...compatible.filter(model => !PREFERRED_FREE_MODEL_IDS.includes(model.id))
+        .sort((left, right) => Number(right.top_provider.max_completion_tokens) - Number(left.top_provider.max_completion_tokens))
+    ];
+    return ordered.slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT - 1).map(model => ({
+      id: model.id,
+      maxCompletionTokens: Number(model.top_provider.max_completion_tokens),
+      reasoningEffort: model.supported_parameters.includes("reasoning") ? "none" : ""
+    }));
+  } catch {
+    // A catalog outage must not disable drafting; try the last known free-capable slugs,
+    // while the zero-price provider cap below still prevents paid inference.
+    return STATIC_FREE_MODEL_FALLBACKS;
+  }
 }
 
 function configuredGeminiFallbackModels() {
@@ -145,17 +185,6 @@ function rateLimitMessage(details) {
 
 function waitBeforeRetry(delayMs = 750) {
   return new Promise(resolve => setTimeout(resolve, delayMs + Math.random() * 250));
-}
-
-function draftRetryInstruction(error) {
-  if (/^The AI draft contains/.test(error?.message || "")) {
-    return `Your previous response was below the ${MINIMUM_ARTICLE_WORDS}-word minimum. Rewrite it with at least ${MINIMUM_ARTICLE_WORDS} body words, useful labeled background, and no invented current facts. Return the complete JSON object again.`;
-  }
-  return `Your previous response was empty, malformed, or incomplete. Return one complete valid JSON object with string fields title, summary, body, category, verificationNotes, and seoKeywords (an array of 3–6 strings, with the primary search phrase first). The body must contain at least ${MINIMUM_ARTICLE_WORDS} words. Keep supported facts separate from context and do not invent current facts.`;
-}
-
-function canRetryTruncatedFreeDraft(model, finishReason) {
-  return finishReason === "length" && (model === DEFAULT_DRAFT_MODEL || model.endsWith(":free"));
 }
 
 function parseDraft(content) {
@@ -380,150 +409,90 @@ export async function generateEditorialDraft(candidate, {
       content: `You are the article's AI author. Write an original ${outputLanguage} KraantiInfo article whose body has at least ${MINIMUM_ARTICLE_WORDS} words, even if the source provides only headline/metadata. Count words separated by spaces or punctuation. Keep source-confirmed facts distinct from contextual explanation, and do not invent developing-news details.\n\n<source_material>\n${JSON.stringify(sourceMaterial)}\n</source_material>`
     }
   ];
-  const models = [...new Set([model, ...fallbackModels])].slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT);
+  const discoveredModels = apiKey && fetchImpl === fetch ? await discoverFreeFallbackModels(fetchImpl) : [];
+  const modelOptions = [
+    { id: model },
+    ...discoveredModels,
+    ...fallbackModels.map(id => ({ id })),
+  ];
+  const uniqueModelOptions = [...new Map(modelOptions.filter(option => option?.id).map(option => [option.id, option])).values()];
+  const models = uniqueModelOptions.slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT);
   let lastFormatError;
   let openRouterError;
   let openRouterRequests = 0;
 
   if (apiKey) {
     try {
-      for (const requestedModel of models) {
-        let retryInstruction = "";
-        let retryModel = requestedModel;
-        let retryWithoutReasoning = false;
-        for (let attempt = 0; attempt < 2 && openRouterRequests < MAX_OPENROUTER_DRAFT_REQUESTS; attempt += 1) {
-          openRouterRequests += 1;
-          const requestMessages = attempt === 0 || !retryInstruction ? messages : [
-            ...messages,
-            {
-              role: "user",
-              content: retryInstruction
-            }
-          ];
-          let response;
-          try {
-            response = await fetchImpl("https://openrouter.ai/api/v1/chat/completions", {
-              method: "POST",
-              signal: AbortSignal.timeout(OPENROUTER_REQUEST_TIMEOUT_MS),
-              headers: {
-                Authorization: `Bearer ${apiKey}`,
-                "Content-Type": "application/json",
-                Accept: "application/json",
-                "X-Title": "KraantiInfo"
-              },
-              body: JSON.stringify({
-                model: retryModel,
-                temperature: 0.2,
-                max_tokens: retryWithoutReasoning
-                  ? OPENROUTER_TRUNCATED_DRAFT_MAX_TOKENS
-                  : OPENROUTER_INITIAL_DRAFT_MAX_TOKENS,
-                provider: OPENROUTER_FREE_PROVIDER_OPTIONS,
-                response_format: { type: "json_object" },
-                ...(retryWithoutReasoning || retryModel.startsWith("google/gemma-4-")
-                  ? { reasoning: { effort: "none" } }
-                  : {}),
-                messages: requestMessages
-              })
-            });
-          } catch (error) {
-            const reason = isTransientNetworkError(error) ? "could not be reached due to a temporary network timeout" : "could not be reached";
-            lastFormatError = new Error(`The AI provider ${reason}. Check server connectivity and retry.`);
-            if (attempt === 0 && isTransientNetworkError(error)) {
-              await waitBeforeRetry();
-              continue;
-            }
-            break;
-          }
+      for (const modelOption of models) {
+        if (openRouterRequests >= MAX_OPENROUTER_DRAFT_REQUESTS) break;
+        openRouterRequests += 1;
+        const requestedModel = modelOption.id;
+        let response;
+        try {
+          response = await fetchImpl("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            signal: AbortSignal.timeout(OPENROUTER_REQUEST_TIMEOUT_MS),
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+              "X-Title": "KraantiInfo"
+            },
+            body: JSON.stringify({
+              model: requestedModel,
+              temperature: 0.2,
+              max_tokens: Math.min(modelOption.maxCompletionTokens || OPENROUTER_DRAFT_MAX_TOKENS, OPENROUTER_DRAFT_MAX_TOKENS),
+              provider: OPENROUTER_FREE_PROVIDER_OPTIONS,
+              response_format: { type: "json_object" },
+              ...(modelOption.reasoningEffort ? { reasoning: { effort: modelOption.reasoningEffort } } : {}),
+              messages
+            })
+          });
+        } catch (error) {
+          const reason = isTransientNetworkError(error) ? "could not be reached due to a temporary network timeout" : "could not be reached";
+          lastFormatError = new Error(`The AI provider ${reason}. Check server connectivity and retry.`);
+          continue;
+        }
 
-          if (!response.ok) {
-            if (response.status === 401 || response.status === 403) {
-              throw new Error("OpenRouter rejected the server API key. Check OPENROUTER_API_KEY in server/.env.");
-            }
-            if (response.status === 429) {
-              const isFreeModel = retryModel === "openrouter/free" || retryModel.endsWith(":free");
-              const rateLimit = await openRouterRateLimitDetails(response);
-              if (rateLimit.platformLimit) throw new Error(rateLimitMessage(rateLimit));
-              lastFormatError = new Error(isFreeModel
-                ? "OpenRouter rate limit or quota reached for a free model (HTTP 429)."
-                : "OpenRouter/provider rate limit or quota reached (HTTP 429).");
-              if (requestedModel !== models.at(-1)) break;
-              throw new Error(isFreeModel
-                ? rateLimitMessage(rateLimit)
-                : "OpenRouter/provider rate limit or quota reached for the configured models (HTTP 429). Wait for the provider limit to reset or configure another model.");
-            }
-            if (response.status === 404 || response.status === 400 || response.status >= 500) {
-              const details = await openRouterFailureDetails(response);
-              lastFormatError = new Error(openRouterFailureMessage(response.status, retryModel, details));
-              const freeRouterHasNoCompatibleEndpoint = retryModel === DEFAULT_DRAFT_MODEL &&
-                response.status === 404 && /no endpoints found/i.test(details.message);
-              if ((response.status === 500 || freeRouterHasNoCompatibleEndpoint) && attempt === 0) {
-                await waitBeforeRetry();
-                continue;
-              }
-              break;
-            }
-            throw new Error(`AI draft generation failed with OpenRouter status ${response.status}.`);
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403) {
+            throw new Error("OpenRouter rejected the server API key. Check OPENROUTER_API_KEY in server/.env.");
           }
+          if (response.status === 429) {
+            const rateLimit = await openRouterRateLimitDetails(response);
+            if (rateLimit.platformLimit) throw new Error(rateLimitMessage(rateLimit));
+            lastFormatError = new Error(requestedModel === DEFAULT_DRAFT_MODEL
+              ? "OpenRouter rate limit or quota reached for the free router (HTTP 429)."
+              : `OpenRouter returned HTTP 429 for free model ${requestedModel}; configured fallbacks are unavailable.`);
+            continue;
+          }
+          const details = await openRouterFailureDetails(response);
+          lastFormatError = new Error(openRouterFailureMessage(response.status, requestedModel, details));
+          continue;
+        }
 
-          let payload;
-          try {
-            payload = await response.json();
-          } catch (error) {
-            const timedOut = isTransientNetworkError(error);
-            const contentType = response.headers?.get?.("content-type") || "unknown content type";
-            lastFormatError = timedOut
-              ? new Error(`OpenRouter model ${retryModel} did not finish its response within ${Math.round(OPENROUTER_REQUEST_TIMEOUT_MS / 1000)} seconds.`)
-              : new Error(`The AI provider returned an unreadable response (HTTP ${response.status}, ${contentType}, ${retryModel}). Please retry.`);
-            retryInstruction = draftRetryInstruction(lastFormatError);
-            if (attempt === 0 && !timedOut) {
-              await waitBeforeRetry();
-              continue;
-            }
-            break;
-          }
-          const content = extractMessageContent(payload);
-          if (typeof content !== "string" || !content.trim()) {
-            const finishReason = payload.choices?.[0]?.finish_reason;
-            const responseModel = payload.model || requestedModel;
-            lastFormatError = new Error(`The AI provider (${responseModel}) returned no article draft${finishReason ? `; finish reason: ${finishReason}` : ""}. Please retry.`);
-            if (attempt === 0 && canRetryTruncatedFreeDraft(responseModel, finishReason)) {
-              // A free model can use the whole response budget for hidden
-              // reasoning. Retry through the free router so it can select a
-              // different endpoint, explicitly disable reasoning, and leave
-              // enough output budget for the JSON article. The zero-price cap
-              // remains in force on both attempts.
-              retryModel = DEFAULT_DRAFT_MODEL;
-              retryWithoutReasoning = true;
-              retryInstruction = "The previous attempt exhausted its output budget without returning a usable article. Set reasoning effort to none and return the complete JSON article now."
-                + ` The body must contain at least ${MINIMUM_ARTICLE_WORDS} words.`;
-              await waitBeforeRetry();
-              continue;
-            }
-            retryInstruction = draftRetryInstruction(lastFormatError);
-            if (attempt === 0) {
-              await waitBeforeRetry();
-              continue;
-            }
-            break;
-          }
-          try {
-            return { ...parseDraft(content), model: payload.model || retryModel };
-          } catch (error) {
-            lastFormatError = error;
-            if (attempt === 0 && canRetryTruncatedFreeDraft(payload.model || retryModel, payload.choices?.[0]?.finish_reason)) {
-              retryModel = DEFAULT_DRAFT_MODEL;
-              retryWithoutReasoning = true;
-              retryInstruction = "The previous free-model response was truncated before it produced a complete JSON article. Set reasoning effort to none and return the full article in valid JSON."
-                + ` The body must contain at least ${MINIMUM_ARTICLE_WORDS} words.`;
-            } else {
-              retryInstruction = draftRetryInstruction(error);
-            }
-            if (attempt === 0) {
-              await waitBeforeRetry();
-              continue;
-            }
-            break;
-          }
+        let payload;
+        try {
+          payload = await response.json();
+        } catch (error) {
+          const timedOut = isTransientNetworkError(error);
+          const contentType = response.headers?.get?.("content-type") || "unknown content type";
+          lastFormatError = timedOut
+            ? new Error(`OpenRouter model ${requestedModel} did not finish its response within ${Math.round(OPENROUTER_REQUEST_TIMEOUT_MS / 1000)} seconds.`)
+            : new Error(`The AI provider returned an unreadable response (HTTP ${response.status}, ${contentType}, ${requestedModel}). Please retry.`);
+          continue;
+        }
+        const content = extractMessageContent(payload);
+        if (typeof content !== "string" || !content.trim()) {
+          const finishReason = payload.choices?.[0]?.finish_reason;
+          const responseModel = payload.model || requestedModel;
+          lastFormatError = new Error(`The AI provider (${responseModel}) returned no article draft${finishReason ? `; finish reason: ${finishReason}` : ""}.`);
+          continue;
+        }
+        try {
+          return { ...parseDraft(content), model: payload.model || requestedModel };
+        } catch (error) {
+          lastFormatError = error;
         }
       }
 
