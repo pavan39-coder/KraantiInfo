@@ -24,8 +24,8 @@ const STATIC_FREE_MODEL_FALLBACKS = [
 ];
 const PREFERRED_FREE_MODEL_IDS = STATIC_FREE_MODEL_FALLBACKS.map(model => model.id);
 function configuredDraftModel() {
-  // Never pin a free-model slug: OpenRouter's free router selects a currently
-  // available endpoint that supports the JSON response format used below.
+  // This is a sentinel for runtime free-catalog discovery, not a model to call
+  // in production. The random free router can choose models that truncate drafts.
   return DEFAULT_DRAFT_MODEL;
 }
 
@@ -59,7 +59,7 @@ async function discoverFreeFallbackModels(fetchImpl) {
       ...compatible.filter(model => !PREFERRED_FREE_MODEL_IDS.includes(model.id))
         .sort((left, right) => Number(right.top_provider.max_completion_tokens) - Number(left.top_provider.max_completion_tokens))
     ];
-    return ordered.slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT - 1).map(model => ({
+    return (ordered.length ? ordered : STATIC_FREE_MODEL_FALLBACKS).slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT).map(model => ({
       id: model.id,
       maxCompletionTokens: Number(model.top_provider.max_completion_tokens),
       reasoningEffort: model.supported_parameters.includes("reasoning") ? "none" : ""
@@ -409,12 +409,11 @@ export async function generateEditorialDraft(candidate, {
       content: `You are the article's AI author. Write an original ${outputLanguage} KraantiInfo article whose body has at least ${MINIMUM_ARTICLE_WORDS} words, even if the source provides only headline/metadata. Count words separated by spaces or punctuation. Keep source-confirmed facts distinct from contextual explanation, and do not invent developing-news details.\n\n<source_material>\n${JSON.stringify(sourceMaterial)}\n</source_material>`
     }
   ];
-  const discoveredModels = apiKey && fetchImpl === fetch ? await discoverFreeFallbackModels(fetchImpl) : [];
-  const modelOptions = [
-    { id: model },
-    ...discoveredModels,
-    ...fallbackModels.map(id => ({ id })),
-  ];
+  const useFreeCatalog = apiKey && model === DEFAULT_DRAFT_MODEL && fetchImpl === fetch;
+  const discoveredModels = useFreeCatalog ? await discoverFreeFallbackModels(fetchImpl) : [];
+  const modelOptions = useFreeCatalog
+    ? [...discoveredModels, ...fallbackModels.map(id => ({ id }))]
+    : [{ id: model }, ...discoveredModels, ...fallbackModels.map(id => ({ id }))];
   const uniqueModelOptions = [...new Map(modelOptions.filter(option => option?.id).map(option => [option.id, option])).values()];
   const models = uniqueModelOptions.slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT);
   let lastFormatError;
