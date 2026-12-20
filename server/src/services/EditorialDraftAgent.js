@@ -10,7 +10,7 @@ const OPENROUTER_ENDPOINT_TIMEOUT_MS = 4000;
 const GEMINI_REQUEST_TIMEOUT_MS = 60000;
 const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
-const MAX_OPENROUTER_DRAFT_REQUESTS = 5;
+const MAX_OPENROUTER_DRAFT_REQUESTS = 6;
 const MAX_OPENROUTER_MODELS_PER_DRAFT = 5;
 const MAX_OPENROUTER_ENDPOINT_LOOKUPS = 24;
 const OPENROUTER_ENDPOINT_LOOKUP_BATCH_SIZE = 8;
@@ -473,6 +473,7 @@ export async function generateEditorialDraft(candidate, {
   let lastFormatError;
   let openRouterError;
   let openRouterRequests = 0;
+  let shortDraftRepairAttempted = false;
 
   if (apiKey) {
     try {
@@ -546,6 +547,68 @@ export async function generateEditorialDraft(candidate, {
           return { ...parseDraft(content), model: payload.model || requestedModel };
         } catch (error) {
           lastFormatError = error;
+          const shortDraft = error.message.match(/AI draft contains (\d+) words; at least (\d+) are required/i);
+          if (!shortDraft || shortDraftRepairAttempted || openRouterRequests >= MAX_OPENROUTER_DRAFT_REQUESTS) continue;
+
+          shortDraftRepairAttempted = true;
+          openRouterRequests += 1;
+          try {
+            const partialDraft = parseJsonObject(content);
+            const repairMessages = [
+              ...messages,
+              {
+                role: "user",
+                content: [
+                  `The previous article body has ${shortDraft[1]} words, below the required ${shortDraft[2]} words. Expand it to 650–750 useful words, keeping the same language (${outputLanguage}), headline, summary, category, SEO keywords, and verification notes.`,
+                  "Add only relevant explanation grounded in the supplied source, clearly mark uncertainty, and do not invent quotes, numbers, events, or facts. Do not pad or repeat points.",
+                  "Return the entire corrected article as the same JSON object, with the expanded body and every required field retained.",
+                  `<short_draft>\n${JSON.stringify(partialDraft)}\n</short_draft>`
+                ].join("\n\n")
+              }
+            ];
+            const repairResponse = await fetchImpl("https://openrouter.ai/api/v1/chat/completions", {
+              method: "POST",
+              signal: AbortSignal.timeout(OPENROUTER_REQUEST_TIMEOUT_MS),
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
+                Accept: "application/json",
+                "X-Title": "KraantiInfo"
+              },
+              body: JSON.stringify({
+                model: requestedModel,
+                temperature: 0.2,
+                max_tokens: Math.min(modelOption.maxCompletionTokens || OPENROUTER_DRAFT_MAX_TOKENS, OPENROUTER_DRAFT_MAX_TOKENS),
+                provider: OPENROUTER_FREE_PROVIDER_OPTIONS,
+                response_format: { type: "json_object" },
+                ...(modelOption.reasoningEffort ? { reasoning: { effort: modelOption.reasoningEffort } } : {}),
+                messages: repairMessages
+              })
+            });
+            if (repairResponse.ok) {
+              const repairPayload = await repairResponse.json();
+              const repairedContent = extractMessageContent(repairPayload);
+              if (repairedContent.trim()) {
+                try {
+                  return { ...parseDraft(repairedContent), model: repairPayload.model || requestedModel };
+                } catch (repairError) {
+                  lastFormatError = repairError;
+                }
+              } else {
+                lastFormatError = new Error("The AI returned an empty response while expanding the short draft.");
+              }
+            } else if (repairResponse.status === 429) {
+              const rateLimit = await openRouterRateLimitDetails(repairResponse);
+              if (rateLimit.platformLimit) throw new Error(rateLimitMessage(rateLimit));
+              lastFormatError = new Error("The AI provider could not expand the short draft because its free-model endpoint is rate-limited.");
+            } else {
+              const details = await openRouterFailureDetails(repairResponse);
+              lastFormatError = new Error(openRouterFailureMessage(repairResponse.status, requestedModel, details));
+            }
+          } catch (repairError) {
+            if (/daily free-model quota|platform rate limit/i.test(repairError.message)) throw repairError;
+            lastFormatError = repairError;
+          }
         }
       }
 

@@ -181,6 +181,27 @@ test("AI draft generation moves malformed router output to a configured fallback
   assert.equal(result.model, "fallback-model");
 });
 
+test("AI draft generation asks the same free model to expand a short article before rejecting it", async () => {
+  const requests = [];
+  const shortDraft = { ...draft, body: Array.from({ length: 471 }, (_, index) => `supported${index}`).join(" ") };
+  const result = await generateEditorialDraft(candidate, {
+    apiKey: "test-secret",
+    model: "test-free-model:free",
+    fallbackModels: [],
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      return successfulResponse(requests.length === 1 ? shortDraft : draft);
+    }
+  });
+
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].model, "test-free-model:free");
+  assert.match(requests[1].messages.at(-1).content, /expand it to 650/iu);
+  assert.match(requests[1].messages.at(-1).content, /do not invent quotes, numbers, events, or facts/i);
+  assert.deepEqual(result, { ...draft, model: "test-free-model:free" });
+});
+
 test("free-model discovery skips models whose only free provider is ignored", async () => {
   const originalFetch = globalThis.fetch;
   const requestedModels = [];
