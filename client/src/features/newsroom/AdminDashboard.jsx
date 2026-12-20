@@ -254,7 +254,7 @@ function AdminDashboard({ onExit, token, onLogin, requireAuth }) {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not save the editorial draft.");
-    setRunStatus("500+ word editorial draft saved. Review it and explicitly submit it for review before publication.");
+      setRunStatus(`500+ word editorial draft saved${payload.imageStatus === "not_found" ? " without an image; it can still be reviewed and published" : " with an image"}. Review it and explicitly submit it for review before publication.`);
       setEditingCandidate(null);
       await refreshEditorial();
     } catch (err) {
@@ -276,7 +276,7 @@ function AdminDashboard({ onExit, token, onLogin, requireAuth }) {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "AI could not generate an editorial draft.");
-      setRunStatus(`AI created an unpublished ${draftLanguage === "en" ? "English" : "Hindi"} draft using ${payload.generatedBy}. Check its verification notes and edit it before review.`);
+      setRunStatus(`AI created an unpublished ${draftLanguage === "en" ? "English" : "Hindi"} draft using ${payload.generatedBy}${payload.imageStatus === "not_found" ? "; no permitted image was found, but the draft can still be published without one" : " with an image"}. Check its verification notes and edit it before review.`);
       await refreshEditorial();
     } catch (err) {
       setError(err.message || "AI could not generate an editorial draft.");

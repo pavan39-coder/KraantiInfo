@@ -71,6 +71,9 @@ export async function findEditorialImage(candidate, keywords = [], { fetchImpl =
   const searchQueries = imageSearchQueries(candidate, Array.isArray(keywords) ? keywords : []);
   if (!searchQueries.length || !storyTokens.length) return null;
 
+  // Keep the whole optional lookup bounded; otherwise five unavailable Commons
+  // queries could make article generation appear to hang for forty seconds.
+  const signal = AbortSignal.timeout(8_000);
   try {
     for (const searchQuery of searchQueries) {
       try {
@@ -92,7 +95,7 @@ export async function findEditorialImage(candidate, keywords = [], { fetchImpl =
             Accept: "application/json",
             "User-Agent": "KraantiInfo/1.0 (https://www.kraantiinfo.in/)"
           },
-          signal: AbortSignal.timeout(8_000)
+          signal
         });
         if (!response.ok) continue;
         const payload = await response.json();

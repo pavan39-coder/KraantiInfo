@@ -70,7 +70,6 @@ export function assessAutoPublishCandidate(candidate, draft, now = new Date()) {
   if (typeof candidate.description !== "string" || candidate.description.trim().length < AUTO_PUBLISH_MIN_DESCRIPTION_LENGTH) {
     return "The source description is too short for automatic publishing.";
   }
-  if (!/^https:\/\//i.test(draft.imageUrl || candidate.imageUrl || "")) return "A source-permitted or open-license article image is required for automatic publishing.";
   const publishedAt = new Date(candidate.publishedAt);
   if (now - publishedAt > AUTO_PUBLISH_MAX_SOURCE_AGE_MS) return "The source is older than the automatic publishing window.";
   if (["Politics", "Health"].includes(draft.category)) return "This category requires editorial review before publishing.";
@@ -178,26 +177,19 @@ export async function processCollectedCandidates({
     // useful media, and freshness. Use that ranking instead of spending a second
     // model request just to choose a story.
     const imageCandidates = [...unseen].sort((left, right) => Number(Boolean(right.imageUrl)) - Number(Boolean(left.imageUrl)));
-    let candidate;
-    let image;
+    let candidate = imageCandidates[0];
+    let image = null;
     for (const item of imageCandidates.slice(0, 3)) {
-      const resolved = await imageFinder(item);
-      if (resolved?.url) {
-        candidate = item;
-        image = resolved;
-        break;
+      try {
+        const resolved = await imageFinder(item);
+        if (resolved?.url) {
+          candidate = item;
+          image = resolved;
+          break;
+        }
+      } catch (error) {
+        console.warn(`Optional editorial image lookup failed for ${item._id}: ${error.message}`);
       }
-    }
-    if (!candidate) {
-      return {
-        enabled: true,
-        considered: candidates.length,
-        eligible: unseen.length,
-        processed: 0,
-        published: 0,
-        review: 0,
-        skipped: "No source-permitted or open-license image was found; the candidate remains in the collected queue."
-      };
     }
     const selection = {
       selectedCandidateId: String(candidate._id),
@@ -212,7 +204,7 @@ export async function processCollectedCandidates({
     };
     const autoPublishReviewReason = autoPublishLimitReached
       ? `The ${AUTO_PUBLISH_MAX_PER_DAY}-article automatic publishing limit for the last 24 hours has been reached.`
-      : assessAutoPublishCandidate(candidate, { ...generated, imageUrl: image.url }, now);
+      : assessAutoPublishCandidate(candidate, { ...generated, imageUrl: image?.url || candidate.imageUrl || "" }, now);
     const shouldAutoPublish = !autoPublishReviewReason;
     const sourceBasisDisclosure = countWords(candidate.contentText) >= MINIMUM_ARTICLE_WORDS
       ? "AI-assisted draft based on the source's permitted full text; not independently verified."
@@ -224,6 +216,7 @@ export async function processCollectedCandidates({
       body: generated.body,
       verificationNotes: [
         generated.verificationNotes,
+        !image?.url && "No source-permitted image was found after searching. This article may still be published without an image.",
         `Automation priority (${generated.selectionScore}/100): ${generated.selectionReason}`,
         shouldAutoPublish
           ? `Automation disclosure: ${sourceBasisDisclosure}`
@@ -235,12 +228,12 @@ export async function processCollectedCandidates({
       autoPublished: shouldAutoPublish,
       sourceName: candidate.sourceName || candidate.source?.name,
       sourceUrl: candidate.url,
-      image: image.url,
+      image: image?.url || "",
       imageAlt: generated.title || candidate.title,
-      imageCredit: image.credit,
-      imageAttributionUrl: image.attributionUrl,
-      imageLicense: image.license,
-      imageLicenseUrl: image.licenseUrl,
+      imageCredit: image?.credit || "",
+      imageAttributionUrl: image?.attributionUrl || "",
+      imageLicense: image?.license || "",
+      imageLicenseUrl: image?.licenseUrl || "",
       videoUrl: candidate.videoUrl,
       language: outputLanguage,
       tags: [...new Set([generated.category, ...(Array.isArray(generated.seoKeywords) ? generated.seoKeywords : [])])],

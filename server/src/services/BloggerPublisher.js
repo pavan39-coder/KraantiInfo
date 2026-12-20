@@ -189,16 +189,15 @@ export async function publishArticleToBlogger(article, { force = false } = {}) {
         description: `${article.summary || ""} ${article.category || ""}`,
         imageUrl: ""
       }, article.tags || []);
-      if (!image?.url) {
-        throw new Error("No reusable landscape image was found, so the Blogger hero was left unchanged.");
+      if (image?.url) {
+        article.image = image.url;
+        article.imageAlt = article.title;
+        article.imageCredit = image.credit;
+        article.imageAttributionUrl = image.attributionUrl;
+        article.imageLicense = image.license;
+        article.imageLicenseUrl = image.licenseUrl;
+        await article.save();
       }
-      article.image = image.url;
-      article.imageAlt = article.title;
-      article.imageCredit = image.credit;
-      article.imageAttributionUrl = image.attributionUrl;
-      article.imageLicense = image.license;
-      article.imageLicenseUrl = image.licenseUrl;
-      await article.save();
     }
     // Blogger labels provide an idempotency key so a retry after a network timeout
     // can find a post that Google created even if its first response was lost.

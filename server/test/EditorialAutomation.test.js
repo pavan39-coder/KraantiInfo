@@ -183,7 +183,7 @@ test("all automatically generated stories remain in editorial review, including 
   }
 });
 
-test("automatic publishing accepts reliability 75 only when the other recent, detailed, low-risk gates pass", async () => {
+test("automatic publishing still succeeds without an image after trying the image finder", async () => {
   const previousProcessing = process.env.AI_AUTO_PROCESSING_ENABLED;
   const previousPublishing = process.env.AI_AUTO_PUBLISH_ENABLED;
   const previousNoReviewOptIn = process.env.AI_AUTO_PUBLISH_WITHOUT_HUMAN_REVIEW;
@@ -214,7 +214,7 @@ test("automatic publishing accepts reliability 75 only when the other recent, de
       now,
       candidateModel,
       articleModel,
-      imageFinder: reusableTestImage,
+      imageFinder: async () => null,
       draftGenerator: async () => generatedDraft({
         title: "A public technology service expands access",
         category: "Technology",
@@ -226,6 +226,8 @@ test("automatic publishing accepts reliability 75 only when the other recent, de
     assert.equal(result.autoPublished, true);
     assert.equal(created[0].status, "published");
     assert.equal(created[0].autoPublished, true);
+    assert.equal(created[0].image, "");
+    assert.match(created[0].verificationNotes, /may still be published without an image/);
     assert.match(created[0].verificationNotes, /permitted full text/);
   } finally {
     if (previousProcessing === undefined) delete process.env.AI_AUTO_PROCESSING_ENABLED;

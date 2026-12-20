@@ -293,25 +293,29 @@ router.post("/collected-articles/:id/generate-draft", async (req, res, next) => 
       return res.status(422).json({ error: "Source mein AI article ke liye paryapt details nahi hain. Behtar description ya source details wala candidate chunen." });
     }
     const generated = await generateEditorialDraft(candidate, { language });
-    const image = await findEditorialImage(candidate, generated.seoKeywords);
-    if (!image?.url) return res.status(422).json({ error: "Is story ke liye source-permitted ya open-license image nahi mila, isliye image ke bina draft nahi banaya." });
+    let image = null;
+    try {
+      image = await findEditorialImage(candidate, generated.seoKeywords);
+    } catch (error) {
+      console.warn(`Optional editorial image lookup failed for ${candidate._id}: ${error.message}`);
+    }
     const article = await Article.create({
       sourceArticle: candidate._id,
       title: generated.title,
       summary: generated.summary,
       body: generated.body,
-      verificationNotes: generated.verificationNotes,
+      verificationNotes: [generated.verificationNotes, !image?.url && "No source-permitted image was found. This draft may still be reviewed and published without an image."].filter(Boolean).join("\n\n"),
       category: generated.category,
       author: "KraantiInfo AI Desk",
       aiAssisted: true,
       sourceName: candidate.sourceName || candidate.provider,
       sourceUrl: candidate.url,
-      image: image.url,
+      image: image?.url || "",
       imageAlt: generated.title || candidate.title,
-      imageCredit: image.credit,
-      imageAttributionUrl: image.attributionUrl,
-      imageLicense: image.license,
-      imageLicenseUrl: image.licenseUrl,
+      imageCredit: image?.credit || "",
+      imageAttributionUrl: image?.attributionUrl || "",
+      imageLicense: image?.license || "",
+      imageLicenseUrl: image?.licenseUrl || "",
       videoUrl: candidate.videoUrl,
       language,
       tags: [...new Set([generated.category, ...generated.seoKeywords])],
@@ -319,7 +323,7 @@ router.post("/collected-articles/:id/generate-draft", async (req, res, next) => 
     });
     candidate.status = "draft";
     await candidate.save();
-    res.status(201).json({ data: article, generatedBy: generated.model });
+    res.status(201).json({ data: article, generatedBy: generated.model, imageStatus: image?.url ? "found" : "not_found" });
   } catch (error) {
     if (/^The AI draft contains/.test(error.message)) return res.status(422).json({ error: error.message });
     if (/^Configure OPENROUTER_API_KEY/.test(error.message)) {
@@ -391,29 +395,34 @@ router.post("/collected-articles/:id/draft", async (req, res, next) => {
       return res.status(400).json({ error: `Article body has ${bodyWordCount} words. Write at least ${MINIMUM_ARTICLE_WORDS} words before saving.` });
     }
 
-    const image = await findEditorialImage({
-      ...candidate.toObject(),
-      title: title.trim(),
-      description: summary.trim(),
-      category: cleanCategory
-    });
-    if (!image?.url) return res.status(422).json({ error: "Is story ke liye source-permitted ya open-license image nahi mila, isliye image ke bina draft nahi banaya." });
+    let image = null;
+    try {
+      image = await findEditorialImage({
+        ...candidate.toObject(),
+        title: title.trim(),
+        description: summary.trim(),
+        category: cleanCategory
+      });
+    } catch (error) {
+      console.warn(`Optional editorial image lookup failed for ${candidate._id}: ${error.message}`);
+    }
 
     const article = await Article.create({
       sourceArticle: candidate._id,
       title: title.trim(),
       summary: summary.trim(),
       body: body.trim(),
+      verificationNotes: !image?.url ? "No source-permitted image was found. This draft may still be reviewed and published without an image." : "",
       category: cleanCategory,
       author: typeof author === "string" && author.trim() ? author.trim().slice(0, 100) : "KraantiInfo Desk",
       sourceName: candidate.sourceName || candidate.provider,
       sourceUrl: candidate.url,
-      image: image.url,
+      image: image?.url || "",
       imageAlt: title.trim(),
-      imageCredit: image.credit,
-      imageAttributionUrl: image.attributionUrl,
-      imageLicense: image.license,
-      imageLicenseUrl: image.licenseUrl,
+      imageCredit: image?.credit || "",
+      imageAttributionUrl: image?.attributionUrl || "",
+      imageLicense: image?.license || "",
+      imageLicenseUrl: image?.licenseUrl || "",
       videoUrl: candidate.videoUrl,
       language,
       tags: [cleanCategory],
@@ -421,7 +430,7 @@ router.post("/collected-articles/:id/draft", async (req, res, next) => {
     });
     candidate.status = "draft";
     await candidate.save();
-    res.status(201).json({ data: article });
+    res.status(201).json({ data: article, imageStatus: image?.url ? "found" : "not_found" });
   } catch (error) {
     next(error);
   }
@@ -437,9 +446,6 @@ router.patch("/editorial/articles/:id/status", async (req, res, next) => {
 
     const article = await Article.findById(req.params.id);
     if (!article) return res.status(404).json({ error: "Editorial article not found." });
-    if (status === "published" && !/^https:\/\//i.test(article.image || "")) {
-      return res.status(422).json({ error: "Article image ke bina publish nahi ho sakta. Pehle permitted image add karein." });
-    }
     const allowedTransitions = {
       draft: ["review", "rejected"],
       review: ["published", "rejected"]
