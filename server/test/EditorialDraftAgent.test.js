@@ -181,6 +181,61 @@ test("AI draft generation moves malformed router output to a configured fallback
   assert.equal(result.model, "fallback-model");
 });
 
+test("free-model discovery skips models whose only free provider is ignored", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedModels = [];
+  const model = (id, maxCompletionTokens) => ({
+    id,
+    pricing: { prompt: "0", completion: "0" },
+    architecture: { output_modalities: ["text"] },
+    endpoints: ["/api/v1/chat/completions"],
+    supported_parameters: ["response_format", "max_tokens"],
+    top_provider: { max_completion_tokens: maxCompletionTokens },
+    reasoning: { mandatory: false }
+  });
+
+  globalThis.fetch = async (url, options) => {
+    const requestedUrl = String(url);
+    if (requestedUrl === "https://openrouter.ai/api/v1/models") {
+      return new Response(JSON.stringify({ data: [
+        model("google/gemma-4-26b-a4b-it:free", 32768),
+        model("nvidia/nemotron-3.5-super-vl:free", 131072)
+      ] }), { status: 200 });
+    }
+    if (requestedUrl.includes("google/gemma-4-26b-a4b-it%3Afree/endpoints")) {
+      return new Response(JSON.stringify({ data: { endpoints: [{
+        tag: "google-ai-studio",
+        provider_name: "Google AI Studio",
+        pricing: { prompt: "0", completion: "0" },
+        max_completion_tokens: 32768,
+        supported_parameters: ["response_format"]
+      }] } }), { status: 200 });
+    }
+    if (requestedUrl.includes("nvidia/nemotron-3.5-super-vl%3Afree/endpoints")) {
+      return new Response(JSON.stringify({ data: { endpoints: [{
+        tag: "nvidia",
+        provider_name: "Nvidia",
+        pricing: { prompt: "0", completion: "0" },
+        max_completion_tokens: 131072,
+        supported_parameters: ["response_format", "reasoning"]
+      }] } }), { status: 200 });
+    }
+    if (requestedUrl === "https://openrouter.ai/api/v1/chat/completions") {
+      requestedModels.push(JSON.parse(options.body).model);
+      return successfulResponse(draft);
+    }
+    throw new Error(`Unexpected OpenRouter URL: ${requestedUrl}`);
+  };
+
+  try {
+    const result = await generateEditorialDraft(candidate, { apiKey: "test-secret" });
+    assert.deepEqual(requestedModels, ["nvidia/nemotron-3.5-super-vl:free"]);
+    assert.equal(result.model, "nvidia/nemotron-3.5-super-vl:free");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("AI draft generation accepts a JSON object wrapped in a markdown code fence", async () => {
   const result = await generateEditorialDraft(candidate, {
     apiKey: "test-secret",

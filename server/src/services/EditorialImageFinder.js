@@ -73,66 +73,70 @@ export async function findEditorialImage(candidate, keywords = [], { fetchImpl =
 
   try {
     for (const searchQuery of searchQueries) {
-      const params = new URLSearchParams({
-        action: "query",
-        generator: "search",
-        gsrsearch: searchQuery,
-        gsrnamespace: "6",
-        gsrlimit: "20",
-        prop: "imageinfo",
-        iiprop: "url|mime|size|extmetadata",
-        iiextmetadatafilter: "Artist|LicenseShortName|LicenseUrl|ImageDescription",
-        iiurlwidth: "1200",
-        format: "json",
-        formatversion: "2"
-      });
-      const response = await fetchImpl(`${COMMONS_API}?${params}`, {
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "KraantiInfo/1.0 (https://www.kraantiinfo.in/)"
-        },
-        signal: AbortSignal.timeout(8_000)
-      });
-      if (!response.ok) continue;
-      const payload = await response.json();
-      const pages = Array.isArray(payload.query?.pages) ? payload.query.pages : [];
-      const relevantPages = pages.map(page => {
-        const info = page.imageinfo?.[0];
-        const description = stripHtml(info?.extmetadata?.ImageDescription?.value || "");
-        const searchableText = `${page.title || ""} ${description}`.toLowerCase();
-        const relevance = storyTokens.reduce((score, token) => score + Number(searchableText.includes(token)), 0);
-        const width = Number(info?.width || 0);
-        const height = Number(info?.height || 0);
-        const aspectRatio = width && height ? width / height : 0;
-        const isLogo = /\b(?:logo|icon|wordmark|symbol|badge|emblem)\b/i.test(searchableText);
-        const isChart = /\b(?:chart|graph|infographic|price|candlestick|trading)\b/i.test(searchableText);
-        return { page, info, relevance, width, height, aspectRatio, isLogo, isChart };
-      }).sort((left, right) => right.relevance - left.relevance);
+      try {
+        const params = new URLSearchParams({
+          action: "query",
+          generator: "search",
+          gsrsearch: searchQuery,
+          gsrnamespace: "6",
+          gsrlimit: "20",
+          prop: "imageinfo",
+          iiprop: "url|mime|size|extmetadata",
+          iiextmetadatafilter: "Artist|LicenseShortName|LicenseUrl|ImageDescription",
+          iiurlwidth: "1200",
+          format: "json",
+          formatversion: "2"
+        });
+        const response = await fetchImpl(`${COMMONS_API}?${params}`, {
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "KraantiInfo/1.0 (https://www.kraantiinfo.in/)"
+          },
+          signal: AbortSignal.timeout(8_000)
+        });
+        if (!response.ok) continue;
+        const payload = await response.json();
+        const pages = Array.isArray(payload.query?.pages) ? payload.query.pages : [];
+        const relevantPages = pages.map(page => {
+          const info = page.imageinfo?.[0];
+          const description = stripHtml(info?.extmetadata?.ImageDescription?.value || "");
+          const searchableText = `${page.title || ""} ${description}`.toLowerCase();
+          const relevance = storyTokens.reduce((score, token) => score + Number(searchableText.includes(token)), 0);
+          const width = Number(info?.width || 0);
+          const height = Number(info?.height || 0);
+          const aspectRatio = width && height ? width / height : 0;
+          const isLogo = /\b(?:logo|icon|wordmark|symbol|badge|emblem)\b/i.test(searchableText);
+          const isChart = /\b(?:chart|graph|infographic|price|candlestick|trading)\b/i.test(searchableText);
+          return { page, info, relevance, width, height, aspectRatio, isLogo, isChart };
+        }).sort((left, right) => right.relevance - left.relevance);
 
-      for (const { page, info, relevance, width, height, aspectRatio, isLogo, isChart } of relevantPages) {
-        const metadata = info?.extmetadata || {};
-        const license = stripHtml(metadata.LicenseShortName?.value || "");
-        const imageUrl = info?.thumburl || info?.url || "";
-        if (relevance < 1) continue;
-        if (!/^https:\/\//i.test(imageUrl) || !/^image\/(?:jpeg|png|webp)$/i.test(info?.mime || "")) continue;
-        // Blogger's theme crops post images into a landscape hero. Avoid square
-        // logos and small images that become oversized or lose their subject.
-        if (isLogo || isChart || width < 640 || height < 400 || aspectRatio < 1.4 || aspectRatio > 2.2) continue;
-        if (!allowedLicense(license)) continue;
+        for (const { page, info, relevance, width, height, aspectRatio, isLogo, isChart } of relevantPages) {
+          const metadata = info?.extmetadata || {};
+          const license = stripHtml(metadata.LicenseShortName?.value || "");
+          const imageUrl = info?.thumburl || info?.url || "";
+          if (relevance < 1) continue;
+          if (!/^https:\/\//i.test(imageUrl) || !/^image\/(?:jpeg|png|webp)$/i.test(info?.mime || "")) continue;
+          // Blogger's theme crops post images into a landscape hero. Avoid square
+          // logos and small images that become oversized or lose their subject.
+          if (isLogo || isChart || width < 640 || height < 400 || aspectRatio < 1.4 || aspectRatio > 2.2) continue;
+          if (!allowedLicense(license)) continue;
 
-        const filePage = `${COMMONS_FILE_PAGE}${encodeURIComponent(String(page.title || "").replaceAll(" ", "_"))}`;
-        const credit = stripHtml(metadata.Artist?.value || info.user || "Wikimedia Commons contributor").slice(0, 240);
-        const licenseUrl = /^https:\/\//i.test(metadata.LicenseUrl?.value || "")
-          ? metadata.LicenseUrl.value
-          : COMMONS_REUSE_GUIDE;
-        return {
-          url: imageUrl,
-          credit: credit || "Wikimedia Commons contributor",
-          attributionUrl: filePage,
-          license,
-          licenseUrl,
-          provider: "Wikimedia Commons"
-        };
+          const filePage = `${COMMONS_FILE_PAGE}${encodeURIComponent(String(page.title || "").replaceAll(" ", "_"))}`;
+          const credit = stripHtml(metadata.Artist?.value || info.user || "Wikimedia Commons contributor").slice(0, 240);
+          const licenseUrl = /^https:\/\//i.test(metadata.LicenseUrl?.value || "")
+            ? metadata.LicenseUrl.value
+            : COMMONS_REUSE_GUIDE;
+          return {
+            url: imageUrl,
+            credit: credit || "Wikimedia Commons contributor",
+            attributionUrl: filePage,
+            license,
+            licenseUrl,
+            provider: "Wikimedia Commons"
+          };
+        }
+      } catch (error) {
+        console.warn(`Editorial image search failed for one query: ${error.message}`);
       }
     }
   } catch (error) {

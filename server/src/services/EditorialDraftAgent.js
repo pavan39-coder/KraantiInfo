@@ -6,21 +6,24 @@ const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 // Keep one slow free endpoint from consuming the whole scheduled processing run.
 const OPENROUTER_REQUEST_TIMEOUT_MS = 45000;
 const OPENROUTER_CATALOG_TIMEOUT_MS = 8000;
+const OPENROUTER_ENDPOINT_TIMEOUT_MS = 4000;
 const GEMINI_REQUEST_TIMEOUT_MS = 60000;
 const GEMINI_FALLBACK_REQUEST_TIMEOUT_MS = 25000;
 const MAX_GEMINI_MODELS_PER_DRAFT = 3;
-const MAX_OPENROUTER_DRAFT_REQUESTS = 3;
-const MAX_OPENROUTER_MODELS_PER_DRAFT = 3;
+const MAX_OPENROUTER_DRAFT_REQUESTS = 5;
+const MAX_OPENROUTER_MODELS_PER_DRAFT = 5;
+const MAX_OPENROUTER_ENDPOINT_LOOKUPS = 24;
+const OPENROUTER_ENDPOINT_LOOKUP_BATCH_SIZE = 8;
 const OPENROUTER_DRAFT_MAX_TOKENS = 6500;
+const OPENROUTER_API_BASE = "https://openrouter.ai/api/v1";
 const OPENROUTER_FREE_PROVIDER_OPTIONS = {
   ignore: ["google-ai-studio"],
   max_price: { prompt: 0, completion: 0 },
   require_parameters: true
 };
 const STATIC_FREE_MODEL_FALLBACKS = [
+  // Last-known fallback only; Google AI Studio-only Gemma endpoints are excluded.
   { id: "nvidia/nemotron-3.5-super-vl:free", reasoningEffort: "none" },
-  { id: "google/gemma-4-31b-it:free", reasoningEffort: "none" },
-  { id: "google/gemma-4-26b-a4b-it:free", reasoningEffort: "none" }
 ];
 const PREFERRED_FREE_MODEL_IDS = STATIC_FREE_MODEL_FALLBACKS.map(model => model.id);
 function configuredDraftModel() {
@@ -34,6 +37,51 @@ function configuredFallbackModels() {
   return [];
 }
 
+async function getEligibleFreeEndpoint(model, fetchImpl) {
+  const [author, slug] = String(model?.id || "").split("/");
+  if (!author || !slug) return null;
+
+  try {
+    // Query the :free model's own endpoint list. The base model endpoint list
+    // does not describe which provider serves its zero-cost variant.
+    const endpointUrl = `${OPENROUTER_API_BASE}/models/${encodeURIComponent(author)}/${encodeURIComponent(slug)}/endpoints`;
+    const response = await fetchImpl(endpointUrl, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(OPENROUTER_ENDPOINT_TIMEOUT_MS)
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const endpoints = Array.isArray(payload?.data?.endpoints) ? payload.data.endpoints : [];
+    const ignoredProviders = new Set(OPENROUTER_FREE_PROVIDER_OPTIONS.ignore.map(value => value.toLowerCase()));
+    const eligibleEndpoints = endpoints.filter(endpoint => {
+      const providerSlug = String(endpoint?.tag || "").trim().toLowerCase();
+      const providerName = String(endpoint?.provider_name || "").trim().toLowerCase();
+      const normalizedProviderName = providerName.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      const providerIgnored = ignoredProviders.has(providerSlug) || ignoredProviders.has(normalizedProviderName);
+      const supportsJson = Array.isArray(endpoint?.supported_parameters) && endpoint.supported_parameters.includes("response_format");
+      const hasEnoughOutput = Number(endpoint?.max_completion_tokens || model.top_provider?.max_completion_tokens) >= OPENROUTER_DRAFT_MAX_TOKENS;
+      return !providerIgnored &&
+        Number(endpoint?.pricing?.prompt) === 0 &&
+        Number(endpoint?.pricing?.completion) === 0 &&
+        supportsJson &&
+        hasEnoughOutput;
+    }).sort((left, right) =>
+      Number(right.max_completion_tokens || model.top_provider?.max_completion_tokens || 0) -
+      Number(left.max_completion_tokens || model.top_provider?.max_completion_tokens || 0)
+    );
+
+    const endpoint = eligibleEndpoints[0];
+    if (!endpoint) return null;
+    return {
+      id: model.id,
+      maxCompletionTokens: Number(endpoint.max_completion_tokens || model.top_provider?.max_completion_tokens),
+      reasoningEffort: endpoint.supported_parameters.includes("reasoning") ? "none" : ""
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function discoverFreeFallbackModels(fetchImpl) {
   try {
     const response = await fetchImpl("https://openrouter.ai/api/v1/models", {
@@ -42,7 +90,7 @@ async function discoverFreeFallbackModels(fetchImpl) {
     });
     if (!response.ok) return STATIC_FREE_MODEL_FALLBACKS;
     const payload = await response.json();
-    if (!Array.isArray(payload?.data)) return [];
+    if (!Array.isArray(payload?.data)) return STATIC_FREE_MODEL_FALLBACKS;
 
     const compatible = payload.data.filter(model =>
       model.id && model.id !== DEFAULT_DRAFT_MODEL &&
@@ -59,11 +107,14 @@ async function discoverFreeFallbackModels(fetchImpl) {
       ...compatible.filter(model => !PREFERRED_FREE_MODEL_IDS.includes(model.id))
         .sort((left, right) => Number(right.top_provider.max_completion_tokens) - Number(left.top_provider.max_completion_tokens))
     ];
-    return (ordered.length ? ordered : STATIC_FREE_MODEL_FALLBACKS).slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT).map(model => ({
-      id: model.id,
-      maxCompletionTokens: Number(model.top_provider.max_completion_tokens),
-      reasoningEffort: model.supported_parameters.includes("reasoning") ? "none" : ""
-    }));
+    const candidates = ordered.slice(0, MAX_OPENROUTER_ENDPOINT_LOOKUPS);
+    const eligibleModels = [];
+    for (let offset = 0; offset < candidates.length && eligibleModels.length < MAX_OPENROUTER_MODELS_PER_DRAFT; offset += OPENROUTER_ENDPOINT_LOOKUP_BATCH_SIZE) {
+      const batch = candidates.slice(offset, offset + OPENROUTER_ENDPOINT_LOOKUP_BATCH_SIZE);
+      const checked = await Promise.all(batch.map(model => getEligibleFreeEndpoint(model, fetchImpl)));
+      eligibleModels.push(...checked.filter(Boolean));
+    }
+    return eligibleModels.length ? eligibleModels.slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT) : STATIC_FREE_MODEL_FALLBACKS;
   } catch {
     // A catalog outage must not disable drafting; try the last known free-capable slugs,
     // while the zero-price provider cap below still prevents paid inference.
@@ -154,6 +205,9 @@ async function openRouterFailureDetails(response) {
 }
 
 function openRouterFailureMessage(status, model, details) {
+  if (/all providers have been ignored|no endpoints found that can handle the requested parameters|no eligible endpoint/i.test(details.message)) {
+    return `OpenRouter has no eligible free provider for ${model} under the current routing filters. The model was skipped; if every free fallback fails this way, an allowed free provider must be enabled in OpenRouter privacy settings.`;
+  }
   const provider = details.providerName ? ` from ${details.providerName}` : "";
   const code = details.providerCode ? ` (provider code ${details.providerCode})` : "";
   const reason = details.message ? `: ${details.message}` : "";
@@ -412,7 +466,7 @@ export async function generateEditorialDraft(candidate, {
   const useFreeCatalog = apiKey && model === DEFAULT_DRAFT_MODEL && fetchImpl === fetch;
   const discoveredModels = useFreeCatalog ? await discoverFreeFallbackModels(fetchImpl) : [];
   const modelOptions = useFreeCatalog
-    ? [...discoveredModels, ...fallbackModels.map(id => ({ id }))]
+    ? discoveredModels
     : [{ id: model }, ...discoveredModels, ...fallbackModels.map(id => ({ id }))];
   const uniqueModelOptions = [...new Map(modelOptions.filter(option => option?.id).map(option => [option.id, option])).values()];
   const models = uniqueModelOptions.slice(0, MAX_OPENROUTER_MODELS_PER_DRAFT);
@@ -554,7 +608,10 @@ export async function selectAndGenerateEditorialDraft(candidates, {
     }
   ];
 
-  const models = [...new Set([model, ...fallbackModels])];
+  const configuredModels = model === DEFAULT_DRAFT_MODEL && fetchImpl === fetch
+    ? (await discoverFreeFallbackModels(fetchImpl)).map(option => option.id)
+    : [model, ...fallbackModels];
+  const models = [...new Set(configuredModels)];
   let lastError;
   for (const requestedModel of models) {
     let response;
